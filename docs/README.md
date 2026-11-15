@@ -2,7 +2,7 @@
 
 **Product:** SMART GATE — Multi-Society Residential ERP Platform
 **Module:** Resident & Flat Management
-**Last updated:** 11 November 2026
+**Last updated:** 15 November 2026
 
 This guide tells anyone joining the project **which document to read, where to find things, and the steps to follow** before building, testing or changing anything in this module. Read this page first.
 
@@ -23,6 +23,8 @@ If this module's data is wrong, the rest of the platform is wrong. Treat changes
 | [README.md](README.md) | How to use the documents and how we work | New to the project, or unsure where to start |
 | [BRD.md](BRD.md) | **Why** we build this and **what the business needs** | Discussing scope with the client, deciding priorities, writing proposals |
 | [PRD.md](PRD.md) | **What** the product does and **how** it behaves | Designing, building, testing or reviewing a feature |
+| [DB.md](DB.md) | **How the data is stored**: tables, constraints, society isolation | Writing queries, migrations or APIs; reviewing data changes |
+| [modules/](modules/) | **Each module's tables, screens and user flows** for web and mobile | Building or testing a screen in a module |
 
 **Rule of thumb:** BRD = the "why" and "what", PRD = the "how". Every PRD requirement traces back to a BRD requirement (PRD section 17).
 
@@ -40,7 +42,8 @@ If this module's data is wrong, the rest of the platform is wrong. Treat changes
 | User stories (US-xx) | PRD §4 |
 | Functional requirements (FR-xx) and priority | PRD §5 |
 | Step-by-step flows (onboarding, tenant, move-out, import) | PRD §6 |
-| Database tables and fields | PRD §7 |
+| Database tables and fields | PRD §7 (summary), [DB.md](DB.md) (full design), `db/` (SQL) |
+| How a new apartment is created | DB.md §4, `db/provision_apartment.sql` |
 | Who can do what (permissions) | PRD §8 |
 | Import file columns and validation | PRD §9 |
 | API endpoints | PRD §10 |
@@ -90,7 +93,7 @@ Follow these steps for every task:
 
 ### Non-negotiables for this module
 
-- Every table carries `society_id`; every query is filtered by the logged-in user's society. **No exceptions.**
+- Each society has its own database schema. Every request runs inside a transaction that first does `SET LOCAL ROLE apt_<code>_rw` and `SET LOCAL search_path`, after checking the user's membership. **No exceptions.** (DB.md §3)
 - Never hard-delete residents, flats or blocks with history. Deactivate or mark *Moved out*.
 - Every create, update, approval, import and move-out writes to the audit log.
 - Guard roles must never see full mobile numbers.
@@ -179,5 +182,33 @@ Fill in names as the team is confirmed.
 docs/
 ├── README.md   ← this guide (start here)
 ├── BRD.md      ← business requirements
-└── PRD.md      ← product requirements
+├── PRD.md      ← product requirements
+├── DB.md       ← database design
+└── modules/    ← tables, screens and user flows per module
+    ├── resident-flat.md          (screens and flows)
+    ├── visitor-gate.md           (tables, screens and flows)
+    ├── accounting-finance.md     (tables, screens and flows)
+    ├── maintenance-helpdesk.md   (tables, screens and flows)
+    ├── vendor-help.md            (tables; flows to follow)
+    ├── amenities-booking.md      (tables; flows to follow)
+    ├── vehicle-parking.md        (tables; flows to follow)
+    ├── communication.md          (tables; flows to follow)
+    ├── facility-utility.md       (tables; flows to follow)
+    └── reports-analytics.md      (tables; flows to follow)
+db/
+├── platform.sql              ← run once: logins, apartment profiles, modules, permissions
+├── platform_seed.sql         ← run once: module list, default roles and permissions
+├── provision_apartment.sql   ← creates one apartment schema (runs every tenant migration)
+└── tenant/
+    ├── schema.sql            ← migration 1: Resident & Flat
+    └── migrations/
+        ├── 0002_visitor_gate.sql
+        ├── 0003_accounting_finance.sql
+        ├── 0004_maintenance_helpdesk.sql
+        ├── 0005_vendor_help.sql
+        ├── 0006_amenities_booking.sql
+        ├── 0007_vehicle_parking.sql
+        ├── 0008_communication.sql
+        ├── 0009_facility_utility.sql
+        └── 0010_reports_analytics.sql
 ```
