@@ -1,6 +1,6 @@
 # Vehicle & Parking — Database Design
 
-**Module code:** `vehicle_parking` · **Needs:** Resident & Flat · **Tables:** [db/tenant/migrations/0007_vehicle_parking.sql](../../db/tenant/migrations/0007_vehicle_parking.sql)
+**Module code:** `vehicle_parking` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0007_vehicle_parking.sql](../../db/migrations/0007_vehicle_parking.sql)
 **Status:** Draft for client review · 15 November 2026 · Screens and user flows to follow
 
 > No requirements document exists yet for this module. Assumptions are listed in §5.

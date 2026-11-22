@@ -1,20 +1,14 @@
 -- =============================================================================
--- SMART GATE — Tenant migration 2: Visitor & Gate Management (module visitor_gate)
+-- SMART GATE — Migration 2: Visitor & Gate Management (module visitor_gate)
 -- Design and user flows: docs/modules/visitor-gate.md
 --
--- Run with search_path set to the apartment schema (provisioning and the migration
--- runner both do this). Depends on migration 1 (flats, residents).
+-- Depends on migration 1 (flats, residents). Follows the apartment-table conventions
+-- in migration 1 (society_id, composite foreign keys, row-level security).
 -- Daily help and regular vendors belong to the Vendor & Domestic Help module.
 -- =============================================================================
 
-DO $$
-BEGIN
-    IF current_schema() IS NULL OR current_schema() !~ '^apt_[a-z0-9_]{3,40}$' THEN
-        RAISE EXCEPTION 'search_path must start with the apartment schema (apt_...); current schema is %',
-            coalesce(current_schema(), '(none)');
-    END IF;
-END;
-$$;
+BEGIN;
+SET LOCAL search_path TO app;
 
 
 -- -----------------------------------------------------------------------------
@@ -22,15 +16,16 @@ $$;
 -- -----------------------------------------------------------------------------
 CREATE TABLE gates (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     name            varchar(50) NOT NULL,
     is_active       boolean NOT NULL DEFAULT true,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id)
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id),
+    UNIQUE (society_id, id)
 );
-CREATE UNIQUE INDEX gates_name_uq ON gates (lower(name));
-INSERT INTO gates (name) VALUES ('Main gate');
+CREATE UNIQUE INDEX gates_name_uq ON gates (society_id, lower(name));
 
 
 -- -----------------------------------------------------------------------------
@@ -39,8 +34,9 @@ INSERT INTO gates (name) VALUES ('Main gate');
 -- -----------------------------------------------------------------------------
 CREATE TABLE visitor_passes (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    flat_id                 uuid NOT NULL REFERENCES flats (id),
-    created_by_resident_id  uuid NOT NULL REFERENCES residents (id),
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    flat_id                 uuid NOT NULL,
+    created_by_resident_id  uuid NOT NULL,
     visitor_name            varchar(100) NOT NULL CHECK (char_length(btrim(visitor_name)) BETWEEN 2 AND 100),
     visitor_mobile          varchar(10) CHECK (visitor_mobile ~ '^[0-9]{10}$'),
     guest_count             smallint NOT NULL DEFAULT 1 CHECK (guest_count BETWEEN 1 AND 50),
@@ -55,18 +51,21 @@ CREATE TABLE visitor_passes (
     cancelled_at            timestamptz,
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
-    created_by              uuid REFERENCES platform.users (id),
-    updated_by              uuid REFERENCES platform.users (id),
+    created_by              uuid REFERENCES users (id),
+    updated_by              uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, flat_id)                REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, created_by_resident_id) REFERENCES residents (society_id, id),
+    UNIQUE (society_id, id),
     CHECK (valid_until > valid_from),
     CHECK (valid_until <= valid_from + interval '30 days'),
     CHECK (entries_used BETWEEN 0 AND max_entries),
     CHECK (status <> 'used' OR entries_used = max_entries),
     CHECK (status <> 'cancelled' OR cancelled_at IS NOT NULL)
 );
--- A code identifies one active pass, so the guard's lookup is unambiguous
-CREATE UNIQUE INDEX visitor_passes_code_uq ON visitor_passes (code) WHERE status = 'active';
+-- A code identifies one active pass in the apartment, so the guard's lookup is unambiguous
+CREATE UNIQUE INDEX visitor_passes_code_uq ON visitor_passes (society_id, code) WHERE status = 'active';
 CREATE INDEX visitor_passes_flat_idx  ON visitor_passes (flat_id, valid_from DESC);
-CREATE INDEX visitor_passes_valid_idx ON visitor_passes (valid_until) WHERE status = 'active';
+CREATE INDEX visitor_passes_valid_idx ON visitor_passes (society_id, valid_until) WHERE status = 'active';
 
 
 -- -----------------------------------------------------------------------------
@@ -79,9 +78,10 @@ CREATE INDEX visitor_passes_valid_idx ON visitor_passes (valid_until) WHERE stat
 -- -----------------------------------------------------------------------------
 CREATE TABLE visits (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    gate_id                 uuid NOT NULL REFERENCES gates (id),
-    flat_id                 uuid NOT NULL REFERENCES flats (id),
-    pass_id                 uuid REFERENCES visitor_passes (id),
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    gate_id                 uuid NOT NULL,
+    flat_id                 uuid NOT NULL,
+    pass_id                 uuid,
     visitor_name            varchar(100) NOT NULL CHECK (char_length(btrim(visitor_name)) BETWEEN 2 AND 100),
     visitor_mobile          varchar(10) CHECK (visitor_mobile ~ '^[0-9]{10}$'),
     visitor_photo_url       text,
@@ -91,18 +91,23 @@ CREATE TABLE visits (
     vehicle_number          varchar(15),
     approval                text NOT NULL CHECK (approval IN
                                 ('pre_approved', 'pending', 'approved', 'denied', 'leave_at_gate', 'no_response')),
-    decided_by_resident_id  uuid REFERENCES residents (id),
+    decided_by_resident_id  uuid,
     decided_at              timestamptz,
     status                  text NOT NULL DEFAULT 'waiting'
                             CHECK (status IN ('waiting', 'inside', 'left', 'turned_away', 'left_at_gate')),
     entry_at                timestamptz,
     exit_at                 timestamptz,
-    entry_recorded_by       uuid NOT NULL REFERENCES platform.users (id),   -- the guard
-    exit_recorded_by        uuid REFERENCES platform.users (id),
+    entry_recorded_by       uuid NOT NULL REFERENCES users (id),   -- the guard
+    exit_recorded_by        uuid REFERENCES users (id),
     notes                   text,
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
-    updated_by              uuid REFERENCES platform.users (id),
+    updated_by              uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, gate_id)                REFERENCES gates (society_id, id),
+    FOREIGN KEY (society_id, flat_id)                REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, pass_id)                REFERENCES visitor_passes (society_id, id),
+    FOREIGN KEY (society_id, decided_by_resident_id) REFERENCES residents (society_id, id),
+    UNIQUE (society_id, id),
     CHECK ((approval = 'pre_approved') = (pass_id IS NOT NULL)),
     CHECK (approval NOT IN ('approved', 'denied', 'leave_at_gate')
            OR (decided_by_resident_id IS NOT NULL AND decided_at IS NOT NULL)),
@@ -112,16 +117,16 @@ CREATE TABLE visits (
     CHECK (status <> 'turned_away' OR approval IN ('denied', 'no_response')),
     CHECK (status <> 'left_at_gate' OR approval = 'leave_at_gate')
 );
-CREATE INDEX visits_inside_idx  ON visits (entry_at) WHERE status = 'inside';     -- "who is inside now"
-CREATE INDEX visits_waiting_idx ON visits (created_at) WHERE status = 'waiting';  -- guard's queue
-CREATE INDEX visits_flat_idx    ON visits (flat_id, created_at DESC);             -- resident's history
-CREATE INDEX visits_mobile_idx  ON visits (visitor_mobile, created_at DESC) WHERE visitor_mobile IS NOT NULL;
-CREATE INDEX visits_time_idx    ON visits (created_at DESC);
+CREATE INDEX visits_inside_idx  ON visits (society_id, entry_at) WHERE status = 'inside';     -- "who is inside now"
+CREATE INDEX visits_waiting_idx ON visits (society_id, created_at) WHERE status = 'waiting';  -- guard's queue
+CREATE INDEX visits_flat_idx    ON visits (flat_id, created_at DESC);                         -- resident's history
+CREATE INDEX visits_mobile_idx  ON visits (society_id, visitor_mobile, created_at DESC) WHERE visitor_mobile IS NOT NULL;
+CREATE INDEX visits_time_idx    ON visits (society_id, created_at DESC);
 
 -- Using a pass: it must be active, valid now, for the same flat, and not used up.
 -- The UPDATE locks the pass, so two guards can't let in more people than allowed.
 CREATE FUNCTION visits_use_pass() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
     IF NEW.pass_id IS NULL THEN
         RETURN NEW;
@@ -150,22 +155,23 @@ CREATE TRIGGER visits_use_pass
 -- -----------------------------------------------------------------------------
 CREATE TABLE blocked_visitors (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     visitor_mobile  varchar(10) NOT NULL CHECK (visitor_mobile ~ '^[0-9]{10}$'),
     visitor_name    varchar(100),
     reason          text NOT NULL,
     is_active       boolean NOT NULL DEFAULT true,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id)
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id)
 );
-CREATE UNIQUE INDEX blocked_visitors_mobile_uq ON blocked_visitors (visitor_mobile) WHERE is_active;
+CREATE UNIQUE INDEX blocked_visitors_mobile_uq ON blocked_visitors (society_id, visitor_mobile) WHERE is_active;
 
 
 -- -----------------------------------------------------------------------------
 -- Views
 -- -----------------------------------------------------------------------------
-CREATE VIEW v_visitors_inside AS
+CREATE VIEW v_visitors_inside WITH (security_invoker = true) AS
 SELECT v.id AS visit_id, v.visitor_name, v.guest_count, v.purpose, v.company, v.vehicle_number,
        v.entry_at, g.name AS gate_name, b.name AS block_name, f.flat_number, f.id AS flat_id
   FROM visits v
@@ -176,16 +182,40 @@ SELECT v.id AS visit_id, v.visitor_name, v.guest_count, v.purpose, v.company, v.
 
 
 -- -----------------------------------------------------------------------------
--- updated_at triggers
+-- New apartments start with a main gate
+-- -----------------------------------------------------------------------------
+CREATE FUNCTION init_society_visitor_gate(p_society uuid) RETURNS void
+LANGUAGE sql SET search_path = app AS $$
+    INSERT INTO gates (society_id, name) VALUES (p_society, 'Main gate');
+$$;
+REVOKE ALL ON FUNCTION init_society_visitor_gate(uuid) FROM PUBLIC;
+
+CREATE TRIGGER societies_init_02_visitor_gate
+    AFTER INSERT ON societies
+    FOR EACH ROW EXECUTE FUNCTION society_init_trigger('init_society_visitor_gate');
+
+SELECT init_society_visitor_gate(id) FROM societies;   -- apartments that already exist
+
+
+-- -----------------------------------------------------------------------------
+-- updated_at triggers and isolation
 -- -----------------------------------------------------------------------------
 DO $$
 DECLARE t text;
 BEGIN
     FOREACH t IN ARRAY ARRAY['gates', 'visitor_passes', 'visits', 'blocked_visitors'] LOOP
         EXECUTE format(
-            'CREATE TRIGGER %I BEFORE UPDATE ON %I.%I
-                 FOR EACH ROW EXECUTE FUNCTION platform.set_updated_at()',
-            t || '_updated_at', current_schema(), t);
+            'CREATE TRIGGER %I BEFORE UPDATE ON app.%I
+                 FOR EACH ROW EXECUTE FUNCTION app.set_updated_at()',
+            t || '_updated_at', t);
     END LOOP;
 END;
 $$;
+
+SELECT enable_society_isolation(t::regclass)
+  FROM unnest(ARRAY['gates', 'visitor_passes', 'visits', 'blocked_visitors']) AS t;
+
+SELECT check_society_isolation();
+INSERT INTO schema_migrations (version, name) VALUES (2, 'visitor_gate');
+
+COMMIT;

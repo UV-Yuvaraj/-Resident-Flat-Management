@@ -1,6 +1,6 @@
 # Maintenance & Helpdesk — Tables and User Flows
 
-**Module code:** `maintenance_helpdesk` · **Needs:** Resident & Flat · **Tables:** [db/tenant/migrations/0004_maintenance_helpdesk.sql](../../db/tenant/migrations/0004_maintenance_helpdesk.sql)
+**Module code:** `maintenance_helpdesk` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0004_maintenance_helpdesk.sql](../../db/migrations/0004_maintenance_helpdesk.sql)
 **Status:** Draft for client review · 15 November 2026
 
 > No requirements document exists yet for this module. Assumptions are listed in §8.

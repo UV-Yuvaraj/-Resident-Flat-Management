@@ -1,6 +1,6 @@
 # Resident & Flat Management — Screens and User Flows
 
-**Module code:** `resident_flat` (core: always on) · **Tables:** [db/tenant/schema.sql](../../db/tenant/schema.sql) · **Requirements:** [PRD.md](../PRD.md), [BRD.md](../BRD.md)
+**Module code:** `resident_flat` (core: always on) · **Tables:** [db/migrations/0001_resident_flat.sql](../../db/migrations/0001_resident_flat.sql) · **Requirements:** [PRD.md](../PRD.md), [BRD.md](../BRD.md)
 **Status:** Draft for review · 15 November 2026
 
 This module's requirements, data model and permissions are already defined in the PRD and [DB.md](../DB.md). This page adds the **screens and step-by-step user flows** for the web portal and the mobile app, using the same requirement IDs.

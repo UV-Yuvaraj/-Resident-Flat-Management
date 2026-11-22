@@ -1,24 +1,19 @@
 -- =============================================================================
--- SMART GATE — Tenant migration 6: Amenities & Facility Booking (module amenities_booking)
+-- SMART GATE — Migration 6: Amenities & Facility Booking (module amenities_booking)
 -- Design: docs/modules/amenities-booking.md
 --
 -- Clubhouse, gym, pool, party hall, courts … booked by residents in slots or whole days.
--- Run with search_path set to the apartment schema. A booking fee can be billed
--- through Accounting & Finance (bills from migration 3).
+-- A booking fee can be billed through Accounting & Finance (bills from migration 3).
+-- Follows the apartment-table conventions in migration 1.
 -- =============================================================================
 
-DO $$
-BEGIN
-    IF current_schema() IS NULL OR current_schema() !~ '^apt_[a-z0-9_]{3,40}$' THEN
-        RAISE EXCEPTION 'search_path must start with the apartment schema (apt_...); current schema is %',
-            coalesce(current_schema(), '(none)');
-    END IF;
-END;
-$$;
+BEGIN;
+SET LOCAL search_path TO app;
 
 
 CREATE TABLE amenities (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     name                    varchar(80) NOT NULL,
     description             text,
     location                varchar(100),
@@ -38,32 +33,36 @@ CREATE TABLE amenities (
     is_active               boolean NOT NULL DEFAULT true,
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
-    created_by              uuid REFERENCES platform.users (id),
-    updated_by              uuid REFERENCES platform.users (id),
+    created_by              uuid REFERENCES users (id),
+    updated_by              uuid REFERENCES users (id),
+    UNIQUE (society_id, id),
     CHECK (close_time > open_time),
     CHECK ((booking_unit = 'slot') = (slot_minutes IS NOT NULL))
 );
-CREATE UNIQUE INDEX amenities_name_uq ON amenities (lower(name));
+CREATE UNIQUE INDEX amenities_name_uq ON amenities (society_id, lower(name));
 
 -- Closed for maintenance or a society event
 CREATE TABLE amenity_closures (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    amenity_id      uuid NOT NULL REFERENCES amenities (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    amenity_id      uuid NOT NULL,
     starts_at       timestamptz NOT NULL,
     ends_at         timestamptz NOT NULL,
     reason          text NOT NULL,
     created_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
+    created_by      uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, amenity_id) REFERENCES amenities (society_id, id),
     CHECK (ends_at > starts_at)
 );
 CREATE INDEX amenity_closures_idx ON amenity_closures (amenity_id, starts_at);
 
 CREATE TABLE amenity_bookings (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    booking_number          varchar(30) NOT NULL UNIQUE,
-    amenity_id              uuid NOT NULL REFERENCES amenities (id),
-    flat_id                 uuid NOT NULL REFERENCES flats (id),
-    booked_by_resident_id   uuid NOT NULL REFERENCES residents (id),
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    booking_number          varchar(30) NOT NULL,
+    amenity_id              uuid NOT NULL,
+    flat_id                 uuid NOT NULL,
+    booked_by_resident_id   uuid NOT NULL,
     starts_at               timestamptz NOT NULL,
     ends_at                 timestamptz NOT NULL,
     guest_count             smallint NOT NULL DEFAULT 1 CHECK (guest_count BETWEEN 1 AND 1000),
@@ -72,16 +71,21 @@ CREATE TABLE amenity_bookings (
                                 ('pending', 'confirmed', 'rejected', 'cancelled', 'completed', 'no_show')),
     fee                     numeric(12,2) NOT NULL DEFAULT 0 CHECK (fee >= 0),
     deposit                 numeric(12,2) NOT NULL DEFAULT 0 CHECK (deposit >= 0),
-    bill_id                 uuid REFERENCES bills (id),        -- fee billed through Accounting & Finance
-    decided_by              uuid REFERENCES platform.users (id),
+    bill_id                 uuid,                              -- fee billed through Accounting & Finance
+    decided_by              uuid REFERENCES users (id),
     decided_at              timestamptz,
     decision_reason         text,
     cancelled_at            timestamptz,
     cancel_reason           text,
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
-    created_by              uuid REFERENCES platform.users (id),
-    updated_by              uuid REFERENCES platform.users (id),
+    created_by              uuid REFERENCES users (id),
+    updated_by              uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, amenity_id)            REFERENCES amenities (society_id, id),
+    FOREIGN KEY (society_id, flat_id)               REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, booked_by_resident_id) REFERENCES residents (society_id, id),
+    FOREIGN KEY (society_id, bill_id)               REFERENCES bills (society_id, id),
+    UNIQUE (society_id, booking_number),
     CHECK (ends_at > starts_at),
     CHECK (status <> 'rejected' OR decision_reason IS NOT NULL),
     CHECK (status <> 'cancelled' OR cancelled_at IS NOT NULL)
@@ -94,7 +98,7 @@ CREATE INDEX amenity_bookings_flat_idx ON amenity_bookings (flat_id, starts_at D
 -- window, and not over capacity at any moment of the booking. The amenity row is
 -- locked so two residents can't take the last place at the same time.
 CREATE FUNCTION amenity_bookings_check() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 DECLARE
     a       amenities%ROWTYPE;
     v_used  integer;
@@ -156,10 +160,10 @@ CREATE TRIGGER amenity_bookings_check
 
 -- Booking number (BKG/2026-27/00001) and pending status when the amenity needs approval
 CREATE FUNCTION amenity_bookings_defaults() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
     IF NEW.booking_number IS NULL THEN
-        NEW.booking_number := next_document_number('booking', 'BKG', current_date);
+        NEW.booking_number := next_document_number(NEW.society_id, 'booking', 'BKG', current_date);
     END IF;
     IF (SELECT requires_approval FROM amenities WHERE id = NEW.amenity_id) THEN
         NEW.status := 'pending';
@@ -172,14 +176,25 @@ CREATE TRIGGER amenity_bookings_a_defaults        -- named to run before amenity
     FOR EACH ROW EXECUTE FUNCTION amenity_bookings_defaults();
 
 
+-- -----------------------------------------------------------------------------
+-- updated_at triggers and isolation
+-- -----------------------------------------------------------------------------
 DO $$
 DECLARE t text;
 BEGIN
     FOREACH t IN ARRAY ARRAY['amenities', 'amenity_bookings'] LOOP
         EXECUTE format(
-            'CREATE TRIGGER %I BEFORE UPDATE ON %I.%I
-                 FOR EACH ROW EXECUTE FUNCTION platform.set_updated_at()',
-            t || '_updated_at', current_schema(), t);
+            'CREATE TRIGGER %I BEFORE UPDATE ON app.%I
+                 FOR EACH ROW EXECUTE FUNCTION app.set_updated_at()',
+            t || '_updated_at', t);
     END LOOP;
 END;
 $$;
+
+SELECT enable_society_isolation(t::regclass)
+  FROM unnest(ARRAY['amenities', 'amenity_closures', 'amenity_bookings']) AS t;
+
+SELECT check_society_isolation();
+INSERT INTO schema_migrations (version, name) VALUES (6, 'amenities_booking');
+
+COMMIT;

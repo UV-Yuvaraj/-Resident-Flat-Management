@@ -24,6 +24,7 @@ If this module's data is wrong, the rest of the platform is wrong. Treat changes
 | [BRD.md](BRD.md) | **Why** we build this and **what the business needs** | Discussing scope with the client, deciding priorities, writing proposals |
 | [PRD.md](PRD.md) | **What** the product does and **how** it behaves | Designing, building, testing or reviewing a feature |
 | [DB.md](DB.md) | **How the data is stored**: tables, constraints, society isolation | Writing queries, migrations or APIs; reviewing data changes |
+| [DATABASE.md](DATABASE.md) | **The whole database at a glance**: all 12 modules, every table, ER diagrams, links between modules | Finding a table, seeing how modules connect, onboarding to the data model |
 | [modules/](modules/) | **Each module's tables, screens and user flows** for web and mobile | Building or testing a screen in a module |
 
 **Rule of thumb:** BRD = the "why" and "what", PRD = the "how". Every PRD requirement traces back to a BRD requirement (PRD section 17).
@@ -42,8 +43,8 @@ If this module's data is wrong, the rest of the platform is wrong. Treat changes
 | User stories (US-xx) | PRD §4 |
 | Functional requirements (FR-xx) and priority | PRD §5 |
 | Step-by-step flows (onboarding, tenant, move-out, import) | PRD §6 |
-| Database tables and fields | PRD §7 (summary), [DB.md](DB.md) (full design), `db/` (SQL) |
-| How a new apartment is created | DB.md §4, `db/provision_apartment.sql` |
+| Database tables and fields | PRD §7 (summary), [DATABASE.md](DATABASE.md) (all modules), [DB.md](DB.md) (design rules), `db/` (SQL) |
+| How a new apartment is created | DB.md §4 (one `INSERT` into `societies`) |
 | Who can do what (permissions) | PRD §8 |
 | Import file columns and validation | PRD §9 |
 | API endpoints | PRD §10 |
@@ -93,7 +94,7 @@ Follow these steps for every task:
 
 ### Non-negotiables for this module
 
-- Each society has its own database schema. Every request runs inside a transaction that first does `SET LOCAL ROLE apt_<code>_rw` and `SET LOCAL search_path`, after checking the user's membership. **No exceptions.** (DB.md §3)
+- All societies share one schema; every apartment row has a `society_id` and row-level security keeps societies apart. Every apartment request runs inside a transaction that first does `SELECT set_config('app.society_id', '<society id>', true)`, after checking the user's membership. The API connects as `smartgate_api`, never as the owner role. **No exceptions.** (DB.md §3)
 - Never hard-delete residents, flats or blocks with history. Deactivate or mark *Moved out*.
 - Every create, update, approval, import and move-out writes to the audit log.
 - Guard roles must never see full mobile numbers.
@@ -183,7 +184,8 @@ docs/
 ├── README.md   ← this guide (start here)
 ├── BRD.md      ← business requirements
 ├── PRD.md      ← product requirements
-├── DB.md       ← database design
+├── DB.md       ← database design: rules, isolation, decisions
+├── DATABASE.md ← database catalogue: all 12 modules and 81 tables
 └── modules/    ← tables, screens and user flows per module
     ├── resident-flat.md          (screens and flows)
     ├── visitor-gate.md           (tables, screens and flows)
@@ -196,19 +198,18 @@ docs/
     ├── facility-utility.md       (tables; flows to follow)
     └── reports-analytics.md      (tables; flows to follow)
 db/
-├── platform.sql              ← run once: logins, apartment profiles, modules, permissions
-├── platform_seed.sql         ← run once: module list, default roles and permissions
-├── provision_apartment.sql   ← creates one apartment schema (runs every tenant migration)
-└── tenant/
-    ├── schema.sql            ← migration 1: Resident & Flat
-    └── migrations/
-        ├── 0002_visitor_gate.sql
-        ├── 0003_accounting_finance.sql
-        ├── 0004_maintenance_helpdesk.sql
-        ├── 0005_vendor_help.sql
-        ├── 0006_amenities_booking.sql
-        ├── 0007_vehicle_parking.sql
-        ├── 0008_communication.sql
-        ├── 0009_facility_utility.sql
-        └── 0010_reports_analytics.sql
+├── setup.sql                 ← run once on an empty database: every migration, then seed.sql
+├── seed.sql                  ← module list, default roles and permissions
+└── migrations/               ← one schema (app); each file runs once for all apartments
+    ├── 0000_platform.sql     ← logins, apartment profiles, modules, permissions, isolation helpers
+    ├── 0001_resident_flat.sql
+    ├── 0002_visitor_gate.sql
+    ├── 0003_accounting_finance.sql
+    ├── 0004_maintenance_helpdesk.sql
+    ├── 0005_vendor_help.sql
+    ├── 0006_amenities_booking.sql
+    ├── 0007_vehicle_parking.sql
+    ├── 0008_communication.sql
+    ├── 0009_facility_utility.sql
+    └── 0010_reports_analytics.sql
 ```

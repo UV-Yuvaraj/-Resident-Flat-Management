@@ -3,8 +3,8 @@
 **Product:** SMART GATE — Multi-Society Residential ERP Platform
 **Module:** Resident & Flat Management
 **Document ID:** RFM-PRD
-**Version:** 1.1 (Draft)
-**Date:** 15 November 2026
+**Version:** 1.2 (Draft)
+**Date:** 22 November 2026
 **Status:** For review
 **Related documents:** [README.md](README.md) (start here) · [BRD.md](BRD.md) · [DB.md](DB.md)
 
@@ -214,7 +214,7 @@ Priority: **P0** = must have for launch, **P1** = should have, **P2** = could ha
 
 | ID | Requirement | Priority |
 | --- | --- | --- |
-| FR-44 | Each society's data is stored in its own database schema; every API request runs as that society's database role, after the server checks the user's membership. | P0 |
+| FR-44 | Every society's records carry its society ID, and the database's row-level security shows each API request only the society it selected, after the server checks the user's membership. A request that selects no society can't read or write any society's records. | P0 |
 | FR-45 | Access is checked by role on the server for every action (see section 8). | P0 |
 | FR-46 | Mobile numbers are masked for guard and supervisor roles. | P0 |
 | FR-47 | All creates, updates, approvals, rejections, imports and move-outs are written to the audit log with user, time, old and new values. | P0 |
@@ -268,11 +268,11 @@ flowchart LR
 
 ## 7. Data Model
 
-PostgreSQL, with **one schema per society (apartment)**. A shared `platform` schema holds logins, apartment profiles and who may enter which apartment. Each apartment gets its own `apt_<code>` schema with the same set of tables, created when the Super Admin adds the apartment. Apartment tables have no `society_id`, because the schema is the apartment. All tables include `created_at` and `updated_at`, and most include `created_by` and `updated_by`.
+PostgreSQL, with **one schema (`app`) shared by every society (apartment)**. Platform tables hold logins, apartment profiles and who may enter which apartment. Apartment tables hold each apartment's data; every row has a `society_id`, and row-level security limits each request to the apartment it selected. Adding an apartment is one new `societies` row. All tables include `created_at` and `updated_at`, and most include `created_by` and `updated_by`.
 
-> **Full design:** [DB.md](DB.md) explains every table, role, constraint and decision. The runnable SQL is in [db/](../db/): `platform.sql` (once), `tenant/schema.sql` (per apartment), `provision_apartment.sql` (creates an apartment). The tables below are the summary.
+> **Full design:** [DB.md](DB.md) explains every table, role, constraint and decision. The runnable SQL is in [db/](../db/): numbered files in `migrations/`, reference data in `seed.sql`, and `setup.sql`, which runs them all. The tables below are the summary.
 
-**Platform schema (`platform`)**
+**Platform tables**
 
 | Table | Key fields | Notes |
 | --- | --- | --- |
@@ -280,7 +280,7 @@ PostgreSQL, with **one schema per society (apartment)**. A shared `platform` sch
 | `otp_challenges` | id, mobile, purpose, code_hash, attempts, expires_at, consumed_at | OTP rules in §11 |
 | `user_devices` | id, user_id, platform, fcm_token | Push notifications |
 | `plans` | id, code, name, max_flats | Subscription plans |
-| `societies` | id, code, name, registration_number, address, contact_name, contact_mobile, contact_email, logo_url, plan_id, plan_valid_until, schema_name, schema_version, status | Apartment profile; created by Super Admin |
+| `societies` | id, code, name, registration_number, address, contact_name, contact_mobile, contact_email, logo_url, plan_id, plan_valid_until, status | Apartment profile; created by Super Admin. Inserting it creates the apartment's default rows |
 | `modules` | code, name, is_core, config_schema, default_config | Product modules; Resident & Flat is core |
 | `module_dependencies` | module_code, requires_code | e.g. every module needs Resident & Flat |
 | `society_modules` | society_id, module_code, is_enabled, config | Modules switched on per apartment, with their configuration |
@@ -291,19 +291,19 @@ PostgreSQL, with **one schema per society (apartment)**. A shared `platform` sch
 | `role_module_defaults` | role_code, module_code | Suggested module list per default role |
 | `memberships` | id, user_id, society_id, kind (staff / resident), role_id, is_active | Which apartments a login may enter, and with which role |
 | `membership_permission_overrides` | membership_id, permission_code, effect (allow / deny), scope, reason | Per-person changes to access |
-| `tenant_migrations` | society_id, version, applied_at | Schema version of each apartment |
-| `audit_logs` | id, society_id, entity, entity_id, action, actor_user_id, old_value, new_value, created_at | Platform changes; append-only |
+| `schema_migrations` | version, name, applied_at | Which migrations have run |
+| `platform_audit_logs` | id, society_id, entity, entity_id, action, actor_user_id, old_value, new_value, created_at | Platform changes; append-only |
 
-**Apartment schema (`apt_<code>`, one per apartment)**
+**Apartment tables (every row has `society_id`; isolated by row-level security)**
 
 | Table | Key fields | Notes |
 | --- | --- | --- |
-| `settings` | family_auto_approve, default_billing_party, tenant_id_proof_required, sms_invite_on_import, lease_reminder_days | One row; per-apartment choices (§16) |
+| `settings` | family_auto_approve, default_billing_party, tenant_id_proof_required, sms_invite_on_import, lease_reminder_days | One row per apartment; per-apartment choices (§16) |
 | `flat_types` | id, name, is_active | Configurable types (FR-05) |
-| `blocks` | id, name, code, floor_count, basement_count, is_active | Unique name |
+| `blocks` | id, name, code, floor_count, basement_count, is_active | Name unique per apartment |
 | `floors` | id, block_id, level, label | G, 1, 2 … B1, B2 |
 | `flats` | id, block_id, floor_id, flat_number, flat_type_id, area_sqft, occupancy_status, occupancy_overridden, billing_party, is_active | Unique (block_id, flat_number) |
-| `residents` | id, user_id, full_name, mobile, email, photo_url, id_proof_type, id_proof_number, id_proof_url, emergency_name, emergency_mobile, status, anonymised_at | Unique mobile; mobile optional for family members |
+| `residents` | id, user_id, full_name, mobile, email, photo_url, id_proof_type, id_proof_number, id_proof_url, emergency_name, emergency_mobile, status, anonymised_at | Mobile unique per apartment; optional for family members |
 | `flat_residents` | id, flat_id, resident_id, role, household, relationship, lives_here, is_primary, source, move_in_date, move_out_date, lease_end_date, status | Many-to-many; one row per stay; keeps history |
 | `resident_requests` | id, flat_id, resident_id, requested_role, household, source (self_signup / owner_invite / household), move_in_date, status, decision_reason, info_request_note, reviewed_by, reviewed_at, flat_resident_id | Approvals queue |
 | `import_jobs` | id, file_name, file_format, uploaded_by, total_rows, ready_rows, warning_rows, error_rows, imported_rows, error_report_url, status | Import history |
@@ -311,7 +311,7 @@ PostgreSQL, with **one schema per society (apartment)**. A shared `platform` sch
 | `import_job_issues` | id, import_job_id, row_number, column_name, severity, message | Preview and error report |
 | `audit_logs` | id, entity, entity_id, action, actor_user_id, old_value, new_value, created_at | Append-only |
 
-**Relationships:** platform.societies 1—1 apartment schema; within an apartment, blocks 1—n floors 1—n flats, and flats n—n residents through `flat_residents`; platform.users 1—n residents (at most one per apartment) and 1—n memberships.
+**Relationships:** societies 1—n every apartment table (through `society_id`); within an apartment, blocks 1—n floors 1—n flats, and flats n—n residents through `flat_residents`; users 1—n residents (at most one per apartment) and 1—n memberships.
 
 ## 8. Roles and Permissions
 
@@ -514,3 +514,4 @@ Every functional requirement traces back to a business requirement in [BRD.md](B
 | --- | --- | --- | --- |
 | 1.0 | 11-11-2026 | Product team | First draft |
 | 1.1 | 15-11-2026 | Product team | §7 Data Model rewritten for PostgreSQL with one schema per apartment (DB.md, db/); FR-44 reworded for schema isolation; §8 adds Super Admin rows for apartment profiles, Super Admins, staff logins, modules and configurable permissions; the §8 table becomes the default access |
+| 1.2 | 22-11-2026 | Product team | §7 and FR-44 updated for the single-schema layout: one `app` schema, `society_id` on apartment tables, isolation by row-level security (DB.md D9) |

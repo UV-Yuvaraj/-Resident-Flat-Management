@@ -1,6 +1,6 @@
 # Communication — Database Design
 
-**Module code:** `communication` · **Needs:** Resident & Flat · **Tables:** [db/tenant/migrations/0008_communication.sql](../../db/tenant/migrations/0008_communication.sql)
+**Module code:** `communication` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0008_communication.sql](../../db/migrations/0008_communication.sql)
 **Status:** Draft for client review · 15 November 2026 · Screens and user flows to follow
 
 > No requirements document exists yet for this module. Assumptions are listed in §5.

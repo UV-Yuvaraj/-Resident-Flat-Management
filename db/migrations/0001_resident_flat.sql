@@ -1,37 +1,32 @@
 -- =============================================================================
--- SMART GATE — Apartment schema template (tenant migration 1)
--- PostgreSQL 15 or later
+-- SMART GATE — Migration 1: Resident & Flat Management (module resident_flat, core)
+-- PostgreSQL 15 or later. Design: docs/modules/resident-flat.md, docs/DB.md
 --
--- Do not run this file on its own. db/provision_apartment.sql runs it inside one
--- transaction with search_path set to the new apartment schema, so every object
--- below is created in apt_<code>. Platform objects are always schema-qualified.
---
--- Conventions
---   * No society_id: the schema is the apartment. Isolation comes from the schema
---     plus the apartment's own database role (see docs/DB.md §6).
+-- Conventions for every apartment table (this migration and all later ones)
+--   * society_id on every row, defaulting to the apartment the transaction works in
+--     (current_society_id()). Row-level security limits every query to that apartment.
+--   * Links between apartment tables are composite foreign keys (society_id, x_id), so
+--     a row can never point at another apartment's data. Parents expose
+--     UNIQUE (society_id, id) for this.
+--   * Unique rules (RULE-01, RULE-02 …) are per apartment: unique indexes start with
+--     society_id.
 --   * Status / type columns are text + CHECK, so values can be added in a migration.
---   * Nothing with history is deleted (RULE-07). The apartment role has no DELETE
---     privilege at all; rows are deactivated or marked moved_out.
---   * created_by / updated_by point at platform.users.
+--   * Nothing with history is deleted (RULE-07). The API role has no DELETE privilege
+--     on apartment tables; rows are deactivated or marked moved_out.
+--   * created_by / updated_by point at users.
 -- =============================================================================
 
-DO $$
-BEGIN
-    IF current_schema() IS NULL OR current_schema() !~ '^apt_[a-z0-9_]{3,40}$' THEN
-        RAISE EXCEPTION 'search_path must start with the apartment schema (apt_...); current schema is %',
-            coalesce(current_schema(), '(none)');
-    END IF;
-END;
-$$;
+BEGIN;
+SET LOCAL search_path TO app;
 
 
 -- =============================================================================
--- 1. Apartment settings (exactly one row)
+-- 1. Apartment settings (one row per apartment)
 --    Defaults reflect the open questions in PRD §16 until the client answers.
 -- =============================================================================
 
 CREATE TABLE settings (
-    id                          boolean PRIMARY KEY DEFAULT true CHECK (id),   -- forces a single row
+    society_id                  uuid PRIMARY KEY DEFAULT current_society_id() REFERENCES societies (id),
     family_auto_approve         boolean NOT NULL DEFAULT true,     -- FR-21, PRD §16 Q1
     default_billing_party       text NOT NULL DEFAULT 'owner'      -- FR-14, PRD §16 Q2
                                 CHECK (default_billing_party IN ('owner', 'tenant')),
@@ -40,21 +35,22 @@ CREATE TABLE settings (
     lease_reminder_days         smallint NOT NULL DEFAULT 30       -- FR-43
                                 CHECK (lease_reminder_days BETWEEN 1 AND 365),
     updated_at                  timestamptz NOT NULL DEFAULT now(),
-    updated_by                  uuid REFERENCES platform.users (id)
+    updated_by                  uuid REFERENCES users (id)
 );
-INSERT INTO settings DEFAULT VALUES;
 
 -- Configurable flat types (FR-05)
 CREATE TABLE flat_types (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     name            varchar(50) NOT NULL,           -- 1BHK, 2BHK, Villa, Shop …
     is_active       boolean NOT NULL DEFAULT true,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id)
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id),
+    UNIQUE (society_id, id)
 );
-CREATE UNIQUE INDEX flat_types_name_uq ON flat_types (lower(name));
+CREATE UNIQUE INDEX flat_types_name_uq ON flat_types (society_id, lower(name));
 
 
 -- =============================================================================
@@ -63,6 +59,7 @@ CREATE UNIQUE INDEX flat_types_name_uq ON flat_types (lower(name));
 
 CREATE TABLE blocks (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     name            varchar(50) NOT NULL,
     code            varchar(10),
     floor_count     smallint NOT NULL CHECK (floor_count BETWEEN 0 AND 200),   -- floors above ground
@@ -71,23 +68,26 @@ CREATE TABLE blocks (
     is_active       boolean NOT NULL DEFAULT true,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id)
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id),
+    UNIQUE (society_id, id)
 );
 -- RULE-01: block name unique within the apartment
-CREATE UNIQUE INDEX blocks_name_uq ON blocks (lower(name));
-CREATE UNIQUE INDEX blocks_code_uq ON blocks (lower(code)) WHERE code IS NOT NULL;
+CREATE UNIQUE INDEX blocks_name_uq ON blocks (society_id, lower(name));
+CREATE UNIQUE INDEX blocks_code_uq ON blocks (society_id, lower(code)) WHERE code IS NOT NULL;
 
 CREATE TABLE floors (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    block_id        uuid NOT NULL REFERENCES blocks (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    block_id        uuid NOT NULL,
     level           smallint NOT NULL,      -- B2 = -2, B1 = -1, G = 0, 1, 2 … (for sorting)
     label           varchar(10) NOT NULL,   -- 'B2', 'B1', 'G', '1', '2' …   (FR-02)
     is_active       boolean NOT NULL DEFAULT true,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id),
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, block_id) REFERENCES blocks (society_id, id),
     UNIQUE (block_id, level),
     UNIQUE (block_id, label),
     UNIQUE (block_id, id)
@@ -95,10 +95,11 @@ CREATE TABLE floors (
 
 CREATE TABLE flats (
     id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    block_id              uuid NOT NULL REFERENCES blocks (id),
+    society_id            uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    block_id              uuid NOT NULL,
     floor_id              uuid NOT NULL,
     flat_number           varchar(20) NOT NULL,
-    flat_type_id          uuid REFERENCES flat_types (id),
+    flat_type_id          uuid,
     area_sqft             numeric(8, 2) CHECK (area_sqft > 0),
     occupancy_status      text NOT NULL DEFAULT 'vacant'
                           CHECK (occupancy_status IN ('vacant', 'owner_occupied', 'rented', 'locked')),
@@ -107,13 +108,16 @@ CREATE TABLE flats (
     is_active             boolean NOT NULL DEFAULT true,
     created_at            timestamptz NOT NULL DEFAULT now(),
     updated_at            timestamptz NOT NULL DEFAULT now(),
-    created_by            uuid REFERENCES platform.users (id),
-    updated_by            uuid REFERENCES platform.users (id),
-    FOREIGN KEY (block_id, floor_id) REFERENCES floors (block_id, id)   -- floor belongs to the same block
+    created_by            uuid REFERENCES users (id),
+    updated_by            uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, block_id)     REFERENCES blocks (society_id, id),
+    FOREIGN KEY (block_id, floor_id)       REFERENCES floors (block_id, id),   -- floor belongs to the same block
+    FOREIGN KEY (society_id, flat_type_id) REFERENCES flat_types (society_id, id),
+    UNIQUE (society_id, id)
 );
 -- RULE-01: flat number unique within its block
 CREATE UNIQUE INDEX flats_number_uq ON flats (block_id, lower(flat_number));
-CREATE INDEX flats_status_idx ON flats (occupancy_status) WHERE is_active;
+CREATE INDEX flats_status_idx ON flats (society_id, occupancy_status) WHERE is_active;
 CREATE INDEX flats_floor_idx  ON flats (floor_id);
 
 
@@ -123,7 +127,8 @@ CREATE INDEX flats_floor_idx  ON flats (floor_id);
 
 CREATE TABLE residents (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id             uuid REFERENCES platform.users (id),   -- linked on first OTP login with this mobile
+    society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    user_id             uuid REFERENCES users (id),   -- linked on first OTP login with this mobile
     full_name           varchar(100) NOT NULL CHECK (char_length(btrim(full_name)) BETWEEN 2 AND 100),
     mobile              varchar(10) CHECK (mobile ~ '^[0-9]{10}$'),   -- NULL allowed for family members
                                                                      -- without a phone (children, elders)
@@ -140,22 +145,25 @@ CREATE TABLE residents (
     anonymised_at       timestamptz,    -- DPDP erasure: personal fields blanked, row and history kept
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
-    created_by          uuid REFERENCES platform.users (id),
-    updated_by          uuid REFERENCES platform.users (id),
+    created_by          uuid REFERENCES users (id),
+    updated_by          uuid REFERENCES users (id),
+    UNIQUE (society_id, id),
     CHECK (id_proof_number IS NULL OR id_proof_type IS NOT NULL),
     CHECK (anonymised_at IS NULL OR (mobile IS NULL AND email IS NULL AND id_proof_number IS NULL))
 );
 -- RULE-02: a mobile number identifies one person within the apartment
-CREATE UNIQUE INDEX residents_mobile_uq ON residents (mobile) WHERE mobile IS NOT NULL;
-CREATE UNIQUE INDEX residents_user_uq   ON residents (user_id) WHERE user_id IS NOT NULL;
-CREATE INDEX residents_name_idx   ON residents (lower(full_name) text_pattern_ops);   -- FR-15 search
-CREATE INDEX residents_status_idx ON residents (status);
+CREATE UNIQUE INDEX residents_mobile_uq ON residents (society_id, mobile) WHERE mobile IS NOT NULL;
+-- One residents row per login per apartment
+CREATE UNIQUE INDEX residents_user_uq   ON residents (society_id, user_id) WHERE user_id IS NOT NULL;
+CREATE INDEX residents_name_idx   ON residents (society_id, lower(full_name) text_pattern_ops);   -- FR-15 search
+CREATE INDEX residents_status_idx ON residents (society_id, status);
 
 -- One row per person per flat per stay. Moving out closes the row; a new stay is a new row.
 CREATE TABLE flat_residents (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    flat_id             uuid NOT NULL REFERENCES flats (id),
-    resident_id         uuid NOT NULL REFERENCES residents (id),
+    society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    flat_id             uuid NOT NULL,
+    resident_id         uuid NOT NULL,
     role                text NOT NULL CHECK (role IN ('owner', 'tenant', 'family')),
     household           text NOT NULL CHECK (household IN ('owner', 'tenant')),
                         -- which household a family member belongs to, so a tenant's
@@ -172,8 +180,11 @@ CREATE TABLE flat_residents (
                         CHECK (status IN ('active', 'inactive', 'moved_out')),
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
-    created_by          uuid REFERENCES platform.users (id),
-    updated_by          uuid REFERENCES platform.users (id),
+    created_by          uuid REFERENCES users (id),
+    updated_by          uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, flat_id)     REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, resident_id) REFERENCES residents (society_id, id),
+    UNIQUE (society_id, id),
     CHECK (role = 'family' OR role = household),
     CHECK (role <> 'tenant' OR move_in_date IS NOT NULL),                          -- RULE-06
     CHECK (lease_end_date IS NULL OR role = 'tenant'),
@@ -192,7 +203,7 @@ CREATE UNIQUE INDEX flat_residents_one_tenant_uq
     ON flat_residents (flat_id) WHERE role = 'tenant' AND status = 'active';
 CREATE INDEX flat_residents_resident_idx ON flat_residents (resident_id, status);   -- FR-22
 CREATE INDEX flat_residents_flat_idx     ON flat_residents (flat_id, status);
-CREATE INDEX flat_residents_lease_idx    ON flat_residents (lease_end_date)
+CREATE INDEX flat_residents_lease_idx    ON flat_residents (society_id, lease_end_date)
     WHERE role = 'tenant' AND status = 'active' AND lease_end_date IS NOT NULL;     -- FR-43
 
 
@@ -203,25 +214,30 @@ CREATE INDEX flat_residents_lease_idx    ON flat_residents (lease_end_date)
 
 CREATE TABLE resident_requests (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    flat_id                 uuid NOT NULL REFERENCES flats (id),
-    resident_id             uuid NOT NULL REFERENCES residents (id),
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    flat_id                 uuid NOT NULL,
+    resident_id             uuid NOT NULL,
     requested_role          text NOT NULL CHECK (requested_role IN ('owner', 'tenant', 'family')),
     household               text CHECK (household IN ('owner', 'tenant')),
     source                  text NOT NULL CHECK (source IN ('self_signup', 'owner_invite', 'household')),
-    invited_by_resident_id  uuid REFERENCES residents (id),
+    invited_by_resident_id  uuid,
     move_in_date            date,
     lease_end_date          date,
     status                  text NOT NULL DEFAULT 'pending'
                             CHECK (status IN ('pending', 'info_requested', 'approved', 'rejected', 'cancelled')),
     decision_reason         text,
     info_request_note       text,
-    reviewed_by             uuid REFERENCES platform.users (id),
+    reviewed_by             uuid REFERENCES users (id),
     reviewed_at             timestamptz,
-    flat_resident_id        uuid REFERENCES flat_residents (id),
+    flat_resident_id        uuid,
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
-    created_by              uuid REFERENCES platform.users (id),
-    updated_by              uuid REFERENCES platform.users (id),
+    created_by              uuid REFERENCES users (id),
+    updated_by              uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, flat_id)                REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, resident_id)            REFERENCES residents (society_id, id),
+    FOREIGN KEY (society_id, invited_by_resident_id) REFERENCES residents (society_id, id),
+    FOREIGN KEY (society_id, flat_resident_id)       REFERENCES flat_residents (society_id, id),
     CHECK (requested_role <> 'tenant' OR move_in_date IS NOT NULL),           -- RULE-06
     CHECK (requested_role <> 'family' OR household IS NOT NULL),
     CHECK (status <> 'rejected' OR decision_reason IS NOT NULL),               -- FR-36
@@ -232,7 +248,7 @@ CREATE TABLE resident_requests (
 CREATE UNIQUE INDEX resident_requests_open_uq
     ON resident_requests (flat_id, resident_id) WHERE status IN ('pending', 'info_requested');
 CREATE INDEX resident_requests_queue_idx
-    ON resident_requests (created_at) WHERE status = 'pending';                 -- FR-35, FR-38
+    ON resident_requests (society_id, created_at) WHERE status = 'pending';     -- FR-35, FR-38
 
 
 -- =============================================================================
@@ -241,6 +257,7 @@ CREATE INDEX resident_requests_queue_idx
 
 CREATE TABLE import_jobs (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     file_name           varchar(255) NOT NULL,
     file_url            text NOT NULL,
     file_format         text NOT NULL CHECK (file_format IN ('xlsx', 'csv')),
@@ -254,34 +271,41 @@ CREATE TABLE import_jobs (
     imported_rows       integer NOT NULL DEFAULT 0 CHECK (imported_rows >= 0),
     send_sms_invites    boolean NOT NULL DEFAULT false,
     error_report_url    text,
-    uploaded_by         uuid NOT NULL REFERENCES platform.users (id),
+    uploaded_by         uuid NOT NULL REFERENCES users (id),
     validated_at        timestamptz,
     completed_at        timestamptz,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (society_id, id),
     CHECK (ready_rows + warning_rows + error_rows <= total_rows)
 );
-CREATE INDEX import_jobs_history_idx ON import_jobs (created_at DESC);   -- FR-30
+CREATE INDEX import_jobs_history_idx ON import_jobs (society_id, created_at DESC);   -- FR-30
 
 CREATE TABLE import_job_rows (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    import_job_id       uuid NOT NULL REFERENCES import_jobs (id),
+    society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    import_job_id       uuid NOT NULL,
     row_number          integer NOT NULL CHECK (row_number >= 1),
     data                jsonb NOT NULL,
     outcome             text NOT NULL
                         CHECK (outcome IN ('ready', 'warning', 'error', 'imported', 'skipped')),
-    flat_id             uuid REFERENCES flats (id),
-    resident_id         uuid REFERENCES residents (id),
+    flat_id             uuid,
+    resident_id         uuid,
+    FOREIGN KEY (society_id, import_job_id) REFERENCES import_jobs (society_id, id),
+    FOREIGN KEY (society_id, flat_id)       REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, resident_id)   REFERENCES residents (society_id, id),
     UNIQUE (import_job_id, row_number)
 );
 
 CREATE TABLE import_job_issues (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    import_job_id       uuid NOT NULL REFERENCES import_jobs (id),
+    society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    import_job_id       uuid NOT NULL,
     row_number          integer NOT NULL CHECK (row_number >= 1),
     column_name         varchar(50),
     severity            text NOT NULL CHECK (severity IN ('warning', 'error')),
-    message             text NOT NULL
+    message             text NOT NULL,
+    FOREIGN KEY (society_id, import_job_id) REFERENCES import_jobs (society_id, id)
 );
 CREATE INDEX import_job_issues_job_idx ON import_job_issues (import_job_id, row_number);
 
@@ -292,13 +316,14 @@ CREATE INDEX import_job_issues_job_idx ON import_job_issues (import_job_id, row_
 
 CREATE TABLE audit_logs (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     entity          varchar(50) NOT NULL,    -- table name, e.g. 'flats', 'visits', 'bills'
     entity_id       uuid NOT NULL,
     -- Each module adds its own actions (create, update, deactivate, approve, reject,
     -- request_info, import, move_out, transfer_ownership, anonymise, check_in, issue, …),
     -- so this checks the format rather than a fixed list.
     action          text NOT NULL CHECK (action ~ '^[a-z][a-z_]{1,39}$'),
-    actor_user_id   uuid REFERENCES platform.users (id),
+    actor_user_id   uuid REFERENCES users (id),
     old_value       jsonb,
     new_value       jsonb,
     ip_address      inet,
@@ -306,12 +331,12 @@ CREATE TABLE audit_logs (
     created_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX audit_logs_entity_idx ON audit_logs (entity, entity_id, created_at DESC);
-CREATE INDEX audit_logs_time_idx   ON audit_logs (created_at DESC);
-CREATE INDEX audit_logs_actor_idx  ON audit_logs (actor_user_id, created_at DESC);
+CREATE INDEX audit_logs_time_idx   ON audit_logs (society_id, created_at DESC);
+CREATE INDEX audit_logs_actor_idx  ON audit_logs (society_id, actor_user_id, created_at DESC);
 
 CREATE TRIGGER audit_logs_no_change
     BEFORE UPDATE OR DELETE ON audit_logs
-    FOR EACH ROW EXECUTE FUNCTION platform.audit_append_only();
+    FOR EACH ROW EXECUTE FUNCTION audit_append_only();
 
 
 -- =============================================================================
@@ -319,11 +344,10 @@ CREATE TRIGGER audit_logs_no_change
 --      rented          an active tenant link exists
 --      owner_occupied  an active owner-household member lives in the flat
 --      vacant          otherwise ('locked' only by admin override)
---    SET search_path FROM CURRENT pins these functions to this apartment's schema.
 -- =============================================================================
 
 CREATE FUNCTION recompute_flat_occupancy(p_flat_id uuid) RETURNS void
-LANGUAGE sql SET search_path FROM CURRENT AS $$
+LANGUAGE sql SET search_path = app AS $$
     UPDATE flats f
        SET occupancy_status = CASE
                WHEN EXISTS (SELECT 1 FROM flat_residents fr
@@ -340,7 +364,7 @@ LANGUAGE sql SET search_path FROM CURRENT AS $$
 $$;
 
 CREATE FUNCTION flat_residents_occupancy_trigger() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
         PERFORM recompute_flat_occupancy(OLD.flat_id);
@@ -359,38 +383,42 @@ CREATE TRIGGER flat_residents_occupancy
     ON flat_residents
     FOR EACH ROW EXECUTE FUNCTION flat_residents_occupancy_trigger();
 
--- Keep platform.memberships in step, so a resident can find this apartment at login
-CREATE TRIGGER residents_membership_sync
-    AFTER INSERT OR UPDATE OF user_id, status ON residents
-    FOR EACH ROW EXECUTE FUNCTION platform.sync_resident_membership();
-
 
 -- =============================================================================
--- 8. updated_at triggers
+-- 8. Keep resident memberships in step with residents, so a resident can find this
+--    apartment at login
 -- =============================================================================
 
-DO $$
-DECLARE t text;
+CREATE FUNCTION sync_resident_membership() RETURNS trigger
+LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
-    FOREACH t IN ARRAY ARRAY[
-        'settings', 'flat_types', 'blocks', 'floors', 'flats', 'residents',
-        'flat_residents', 'resident_requests', 'import_jobs'
-    ] LOOP
-        EXECUTE format(
-            'CREATE TRIGGER %I BEFORE UPDATE ON %I.%I
-                 FOR EACH ROW EXECUTE FUNCTION platform.set_updated_at()',
-            t || '_updated_at', current_schema(), t);
-    END LOOP;
+    IF TG_OP = 'UPDATE' AND OLD.user_id IS NOT NULL AND OLD.user_id IS DISTINCT FROM NEW.user_id THEN
+        UPDATE memberships m
+           SET is_active = false
+         WHERE m.user_id = OLD.user_id AND m.society_id = OLD.society_id AND m.kind = 'resident';
+    END IF;
+
+    IF NEW.user_id IS NOT NULL THEN
+        INSERT INTO memberships (user_id, society_id, kind, is_active)
+        VALUES (NEW.user_id, NEW.society_id, 'resident', NEW.status = 'active')
+        ON CONFLICT (user_id, society_id) WHERE kind = 'resident'
+        DO UPDATE SET is_active = EXCLUDED.is_active;
+    END IF;
+    RETURN NULL;
 END;
 $$;
 
+CREATE TRIGGER residents_membership_sync
+    AFTER INSERT OR UPDATE OF user_id, status ON residents
+    FOR EACH ROW EXECUTE FUNCTION sync_resident_membership();
+
 
 -- =============================================================================
--- 9. Views
+-- 9. Views (security_invoker: the caller's row-level security applies)
 -- =============================================================================
 
 -- Who currently lives in / is linked to each flat
-CREATE VIEW v_current_flat_residents AS
+CREATE VIEW v_current_flat_residents WITH (security_invoker = true) AS
 SELECT b.name          AS block_name,
        fl.label        AS floor_label,
        f.id            AS flat_id,
@@ -418,7 +446,7 @@ SELECT b.name          AS block_name,
    AND r.status  = 'active';
 
 -- Guard and supervisor directory: name, flat, photo; mobile masked (RULE-09, FR-46)
-CREATE VIEW v_guard_directory AS
+CREATE VIEW v_guard_directory WITH (security_invoker = true) AS
 SELECT block_name,
        flat_id,
        flat_number,
@@ -431,7 +459,7 @@ SELECT block_name,
  WHERE lives_here;
 
 -- Occupancy summary report (PRD §13)
-CREATE VIEW v_occupancy_summary AS
+CREATE VIEW v_occupancy_summary WITH (security_invoker = true) AS
 SELECT b.id   AS block_id,
        b.name AS block_name,
        count(*)                                                     AS total_flats,
@@ -443,3 +471,53 @@ SELECT b.id   AS block_id,
   JOIN blocks b ON b.id = f.block_id
  WHERE f.is_active
  GROUP BY b.id, b.name;
+
+
+-- =============================================================================
+-- 10. New apartments get their settings row
+-- =============================================================================
+
+CREATE FUNCTION init_society_resident_flat(p_society uuid) RETURNS void
+LANGUAGE sql SET search_path = app AS $$
+    INSERT INTO settings (society_id) VALUES (p_society);
+$$;
+REVOKE ALL ON FUNCTION init_society_resident_flat(uuid) FROM PUBLIC;
+
+CREATE TRIGGER societies_init_01_resident_flat
+    AFTER INSERT ON societies
+    FOR EACH ROW EXECUTE FUNCTION society_init_trigger('init_society_resident_flat');
+
+SELECT init_society_resident_flat(id) FROM societies;   -- apartments that already exist
+
+
+-- =============================================================================
+-- 11. updated_at triggers, isolation and grants
+-- =============================================================================
+
+DO $$
+DECLARE t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY[
+        'settings', 'flat_types', 'blocks', 'floors', 'flats', 'residents',
+        'flat_residents', 'resident_requests', 'import_jobs'
+    ] LOOP
+        EXECUTE format(
+            'CREATE TRIGGER %I BEFORE UPDATE ON app.%I
+                 FOR EACH ROW EXECUTE FUNCTION app.set_updated_at()',
+            t || '_updated_at', t);
+    END LOOP;
+END;
+$$;
+
+SELECT enable_society_isolation(t::regclass)
+  FROM unnest(ARRAY[
+        'settings', 'flat_types', 'blocks', 'floors', 'flats', 'residents', 'flat_residents',
+        'resident_requests', 'import_jobs', 'import_job_rows', 'import_job_issues', 'audit_logs'
+       ]) AS t;
+
+REVOKE UPDATE ON audit_logs FROM smartgate_api;
+
+SELECT check_society_isolation();
+INSERT INTO schema_migrations (version, name) VALUES (1, 'resident_flat');
+
+COMMIT;

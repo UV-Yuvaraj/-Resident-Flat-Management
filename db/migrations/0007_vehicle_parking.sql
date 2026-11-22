@@ -1,20 +1,14 @@
 -- =============================================================================
--- SMART GATE — Tenant migration 7: Vehicle & Parking (module vehicle_parking)
+-- SMART GATE — Migration 7: Vehicle & Parking (module vehicle_parking)
 -- Design: docs/modules/vehicle-parking.md
 --
 -- Residents' vehicles and stickers, parking slots and who they are allotted to,
 -- vehicle movements at the gate, and parking violations.
--- Run with search_path set to the apartment schema. Uses gates and visits (migration 2).
+-- Uses gates and visits (migration 2). Follows the apartment-table conventions in migration 1.
 -- =============================================================================
 
-DO $$
-BEGIN
-    IF current_schema() IS NULL OR current_schema() !~ '^apt_[a-z0-9_]{3,40}$' THEN
-        RAISE EXCEPTION 'search_path must start with the apartment schema (apt_...); current schema is %',
-            coalesce(current_schema(), '(none)');
-    END IF;
-END;
-$$;
+BEGIN;
+SET LOCAL search_path TO app;
 
 
 -- Registration numbers are stored in one form: upper case, no spaces or dashes
@@ -27,8 +21,9 @@ $$;
 
 CREATE TABLE parking_slots (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     code            varchar(20) NOT NULL,              -- "B1-034"
-    block_id        uuid REFERENCES blocks (id),
+    block_id        uuid,
     level_label     varchar(10),                       -- B1, B2, G, open
     slot_type       text NOT NULL CHECK (slot_type IN ('car', 'bike', 'ev', 'visitor', 'accessible')),
     is_covered      boolean NOT NULL DEFAULT true,
@@ -36,15 +31,18 @@ CREATE TABLE parking_slots (
     is_active       boolean NOT NULL DEFAULT true,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id)
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, block_id) REFERENCES blocks (society_id, id),
+    UNIQUE (society_id, id)
 );
-CREATE UNIQUE INDEX parking_slots_code_uq ON parking_slots (lower(code));
+CREATE UNIQUE INDEX parking_slots_code_uq ON parking_slots (society_id, lower(code));
 
 CREATE TABLE vehicles (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    flat_id                 uuid NOT NULL REFERENCES flats (id),
-    owner_resident_id       uuid REFERENCES residents (id),
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    flat_id                 uuid NOT NULL,
+    owner_resident_id       uuid,
     registration_number     varchar(20) NOT NULL CHECK (registration_number ~ '^[A-Z0-9]{4,12}$'),
     vehicle_type            text NOT NULL CHECK (vehicle_type IN ('car', 'bike', 'scooter', 'ev_car', 'ev_bike', 'cycle', 'other')),
     make                    varchar(40),
@@ -55,15 +53,19 @@ CREATE TABLE vehicles (
     status                  text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'removed')),
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
-    created_by              uuid REFERENCES platform.users (id),
-    updated_by              uuid REFERENCES platform.users (id)
+    created_by              uuid REFERENCES users (id),
+    updated_by              uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, flat_id)           REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, owner_resident_id) REFERENCES residents (society_id, id),
+    UNIQUE (society_id, id)
 );
-CREATE UNIQUE INDEX vehicles_registration_uq ON vehicles (registration_number) WHERE status = 'active';
-CREATE UNIQUE INDEX vehicles_sticker_uq      ON vehicles (sticker_number) WHERE sticker_number IS NOT NULL AND status = 'active';
+CREATE UNIQUE INDEX vehicles_registration_uq ON vehicles (society_id, registration_number) WHERE status = 'active';
+CREATE UNIQUE INDEX vehicles_sticker_uq      ON vehicles (society_id, sticker_number)
+    WHERE sticker_number IS NOT NULL AND status = 'active';
 CREATE INDEX vehicles_flat_idx ON vehicles (flat_id) WHERE status = 'active';
 
 CREATE FUNCTION vehicles_normalise() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
     NEW.registration_number := normalise_registration(NEW.registration_number);
     RETURN NEW;
@@ -76,17 +78,21 @@ CREATE TRIGGER vehicles_a_normalise
 -- A slot allotted to a flat (and optionally a vehicle) for a period
 CREATE TABLE slot_allotments (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    slot_id         uuid NOT NULL REFERENCES parking_slots (id),
-    flat_id         uuid NOT NULL REFERENCES flats (id),
-    vehicle_id      uuid REFERENCES vehicles (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    slot_id         uuid NOT NULL,
+    flat_id         uuid NOT NULL,
+    vehicle_id      uuid,
     start_date      date NOT NULL DEFAULT current_date,
     end_date        date,
     monthly_fee     numeric(12,2) NOT NULL DEFAULT 0 CHECK (monthly_fee >= 0),   -- billed by Accounting & Finance
     status          text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id),
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, slot_id)    REFERENCES parking_slots (society_id, id),
+    FOREIGN KEY (society_id, flat_id)    REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, vehicle_id) REFERENCES vehicles (society_id, id),
     CHECK (end_date IS NULL OR end_date >= start_date),
     CHECK (status <> 'ended' OR end_date IS NOT NULL)
 );
@@ -96,7 +102,7 @@ CREATE INDEX slot_allotments_flat_idx ON slot_allotments (flat_id) WHERE status 
 
 -- Keep the slot's status in step with its allotment; refuse blocked or visitor slots
 CREATE FUNCTION slot_allotments_sync() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
     IF NEW.status = 'active' THEN
         IF EXISTS (SELECT 1 FROM parking_slots s WHERE s.id = NEW.slot_id
@@ -118,25 +124,31 @@ CREATE TRIGGER slot_allotments_sync
 -- Vehicles in and out at the gate (residents' and visitors')
 CREATE TABLE vehicle_movements (
     id                      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     registration_number     varchar(20) NOT NULL,
-    vehicle_id              uuid REFERENCES vehicles (id),   -- matched resident vehicle, if any
-    visit_id                uuid REFERENCES visits (id),     -- a visitor's vehicle
-    gate_id                 uuid REFERENCES gates (id),
+    vehicle_id              uuid,                     -- matched resident vehicle, if any
+    visit_id                uuid,                     -- a visitor's vehicle
+    gate_id                 uuid,
     direction               text NOT NULL CHECK (direction IN ('in', 'out')),
     recorded_at             timestamptz NOT NULL DEFAULT now(),
-    recorded_by             uuid NOT NULL REFERENCES platform.users (id),
+    recorded_by             uuid NOT NULL REFERENCES users (id),
+    FOREIGN KEY (society_id, vehicle_id) REFERENCES vehicles (society_id, id),
+    FOREIGN KEY (society_id, visit_id)   REFERENCES visits (society_id, id),
+    FOREIGN KEY (society_id, gate_id)    REFERENCES gates (society_id, id),
     CHECK (vehicle_id IS NULL OR visit_id IS NULL)
 );
-CREATE INDEX vehicle_movements_reg_idx  ON vehicle_movements (registration_number, recorded_at DESC);
-CREATE INDEX vehicle_movements_time_idx ON vehicle_movements (recorded_at DESC);
+CREATE INDEX vehicle_movements_reg_idx  ON vehicle_movements (society_id, registration_number, recorded_at DESC);
+CREATE INDEX vehicle_movements_time_idx ON vehicle_movements (society_id, recorded_at DESC);
 
 CREATE FUNCTION vehicle_movements_match() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
     NEW.registration_number := normalise_registration(NEW.registration_number);
     IF NEW.vehicle_id IS NULL AND NEW.visit_id IS NULL THEN
         NEW.vehicle_id := (SELECT v.id FROM vehicles v
-                            WHERE v.registration_number = NEW.registration_number AND v.status = 'active');
+                            WHERE v.society_id = NEW.society_id
+                              AND v.registration_number = NEW.registration_number
+                              AND v.status = 'active');
     END IF;
     RETURN NEW;
 END;
@@ -148,32 +160,38 @@ CREATE TRIGGER vehicle_movements_match
 
 CREATE TABLE parking_violations (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     registration_number     varchar(20) NOT NULL,
-    vehicle_id              uuid REFERENCES vehicles (id),
-    slot_id                 uuid REFERENCES parking_slots (id),
+    vehicle_id              uuid,
+    slot_id                 uuid,
     violation_type          text NOT NULL CHECK (violation_type IN
                                 ('wrong_slot', 'no_sticker', 'blocking', 'visitor_overstay', 'other')),
     photo_url               text,
     notes                   text,
-    reported_by             uuid NOT NULL REFERENCES platform.users (id),
+    reported_by             uuid NOT NULL REFERENCES users (id),
     status                  text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'dismissed')),
-    resolved_by             uuid REFERENCES platform.users (id),
+    resolved_by             uuid REFERENCES users (id),
     resolved_at             timestamptz,
     resolution_note         text,
-    fine_bill_id            uuid REFERENCES bills (id),
+    fine_bill_id            uuid,
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (society_id, vehicle_id)   REFERENCES vehicles (society_id, id),
+    FOREIGN KEY (society_id, slot_id)      REFERENCES parking_slots (society_id, id),
+    FOREIGN KEY (society_id, fine_bill_id) REFERENCES bills (society_id, id),
     CHECK (status = 'open' OR (resolved_by IS NOT NULL AND resolved_at IS NOT NULL))
 );
-CREATE INDEX parking_violations_open_idx ON parking_violations (created_at) WHERE status = 'open';
+CREATE INDEX parking_violations_open_idx ON parking_violations (society_id, created_at) WHERE status = 'open';
 
 CREATE FUNCTION parking_violations_match() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
     NEW.registration_number := normalise_registration(NEW.registration_number);
     IF NEW.vehicle_id IS NULL THEN
         NEW.vehicle_id := (SELECT v.id FROM vehicles v
-                            WHERE v.registration_number = NEW.registration_number AND v.status = 'active');
+                            WHERE v.society_id = NEW.society_id
+                              AND v.registration_number = NEW.registration_number
+                              AND v.status = 'active');
     END IF;
     RETURN NEW;
 END;
@@ -184,7 +202,7 @@ CREATE TRIGGER parking_violations_match
 
 
 -- Who owns this vehicle? (guard lookup; no mobile numbers)
-CREATE VIEW v_vehicle_lookup AS
+CREATE VIEW v_vehicle_lookup WITH (security_invoker = true) AS
 SELECT v.registration_number, v.vehicle_type, v.make, v.model, v.colour, v.sticker_number,
        b.name AS block_name, f.flat_number, f.id AS flat_id,
        s.code AS allotted_slot
@@ -196,14 +214,26 @@ SELECT v.registration_number, v.vehicle_type, v.make, v.model, v.colour, v.stick
  WHERE v.status = 'active';
 
 
+-- -----------------------------------------------------------------------------
+-- updated_at triggers and isolation
+-- -----------------------------------------------------------------------------
 DO $$
 DECLARE t text;
 BEGIN
     FOREACH t IN ARRAY ARRAY['parking_slots', 'vehicles', 'slot_allotments', 'parking_violations'] LOOP
         EXECUTE format(
-            'CREATE TRIGGER %I BEFORE UPDATE ON %I.%I
-                 FOR EACH ROW EXECUTE FUNCTION platform.set_updated_at()',
-            t || '_updated_at', current_schema(), t);
+            'CREATE TRIGGER %I BEFORE UPDATE ON app.%I
+                 FOR EACH ROW EXECUTE FUNCTION app.set_updated_at()',
+            t || '_updated_at', t);
     END LOOP;
 END;
 $$;
+
+SELECT enable_society_isolation(t::regclass)
+  FROM unnest(ARRAY['parking_slots', 'vehicles', 'slot_allotments', 'vehicle_movements',
+                    'parking_violations']) AS t;
+
+SELECT check_society_isolation();
+INSERT INTO schema_migrations (version, name) VALUES (7, 'vehicle_parking');
+
+COMMIT;

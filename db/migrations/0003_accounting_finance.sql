@@ -1,29 +1,23 @@
 -- =============================================================================
--- SMART GATE — Tenant migration 3: Accounting & Finance (module accounting_finance)
+-- SMART GATE — Migration 3: Accounting & Finance (module accounting_finance)
 -- Design and user flows: docs/modules/accounting-finance.md
 --
 -- Scope of this draft: maintenance billing per flat, payments (online and offline),
 -- receipts, dues and society expenses. Full double-entry bookkeeping is out of scope.
--- Run with search_path set to the apartment schema. Depends on migration 1.
+-- Depends on migration 1. Follows the apartment-table conventions in migration 1.
 -- Money is numeric(12,2) in rupees. Nothing is deleted: bills are cancelled,
 -- payments are refunded or marked bounced.
 -- =============================================================================
 
-DO $$
-BEGIN
-    IF current_schema() IS NULL OR current_schema() !~ '^apt_[a-z0-9_]{3,40}$' THEN
-        RAISE EXCEPTION 'search_path must start with the apartment schema (apt_...); current schema is %',
-            coalesce(current_schema(), '(none)');
-    END IF;
-END;
-$$;
+BEGIN;
+SET LOCAL search_path TO app;
 
 
 -- -----------------------------------------------------------------------------
--- Settings for this module (exactly one row)
+-- Settings for this module (one row per apartment)
 -- -----------------------------------------------------------------------------
 CREATE TABLE finance_settings (
-    id                  boolean PRIMARY KEY DEFAULT true CHECK (id),
+    society_id          uuid PRIMARY KEY DEFAULT current_society_id() REFERENCES societies (id),
     bill_prefix         varchar(10) NOT NULL DEFAULT 'INV' CHECK (bill_prefix ~ '^[A-Z0-9]{1,10}$'),
     receipt_prefix      varchar(10) NOT NULL DEFAULT 'RCP' CHECK (receipt_prefix ~ '^[A-Z0-9]{1,10}$'),
     gstin               varchar(15) CHECK (gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'),
@@ -32,33 +26,33 @@ CREATE TABLE finance_settings (
     grace_days          smallint NOT NULL DEFAULT 0 CHECK (grace_days BETWEEN 0 AND 90),
     online_payments     boolean NOT NULL DEFAULT false,     -- payment gateway configured
     updated_at          timestamptz NOT NULL DEFAULT now(),
-    updated_by          uuid REFERENCES platform.users (id),
+    updated_by          uuid REFERENCES users (id),
     CHECK (late_fee_type <> 'percent' OR late_fee_value <= 100)
 );
-INSERT INTO finance_settings DEFAULT VALUES;
 
 
 -- -----------------------------------------------------------------------------
--- Gap-free document numbers per Indian financial year (April – March),
--- e.g. INV/2026-27/00042. Shared with other modules (tickets use it too).
+-- Gap-free document numbers per apartment and Indian financial year (April – March),
+-- e.g. INV/2026-27/00042. Shared with other modules (tickets and bookings use it too).
 -- -----------------------------------------------------------------------------
 CREATE TABLE number_sequences (
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     kind            varchar(20) NOT NULL CHECK (kind ~ '^[a-z_]+$'),
     fiscal_year     smallint NOT NULL CHECK (fiscal_year BETWEEN 2000 AND 2200),
     last_number     integer NOT NULL DEFAULT 0 CHECK (last_number >= 0),
-    PRIMARY KEY (kind, fiscal_year)
+    PRIMARY KEY (society_id, kind, fiscal_year)
 );
 
-CREATE FUNCTION next_document_number(p_kind text, p_prefix text, p_on date DEFAULT current_date)
-RETURNS text LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE FUNCTION next_document_number(p_society uuid, p_kind text, p_prefix text, p_on date DEFAULT current_date)
+RETURNS text LANGUAGE plpgsql SET search_path = app AS $$
 DECLARE
     v_fy smallint := CASE WHEN extract(month FROM p_on) >= 4
                           THEN extract(year FROM p_on) ELSE extract(year FROM p_on) - 1 END;
     v_n  integer;
 BEGIN
-    INSERT INTO number_sequences AS s (kind, fiscal_year, last_number)
-    VALUES (p_kind, v_fy, 1)
-    ON CONFLICT (kind, fiscal_year) DO UPDATE SET last_number = s.last_number + 1
+    INSERT INTO number_sequences AS s (society_id, kind, fiscal_year, last_number)
+    VALUES (p_society, p_kind, v_fy, 1)
+    ON CONFLICT (society_id, kind, fiscal_year) DO UPDATE SET last_number = s.last_number + 1
     RETURNING s.last_number INTO v_n;
     RETURN format('%s/%s-%s/%s', p_prefix, v_fy, lpad(((v_fy + 1) % 100)::text, 2, '0'),
                   lpad(v_n::text, 5, '0'));
@@ -74,6 +68,7 @@ $$;
 -- -----------------------------------------------------------------------------
 CREATE TABLE charge_heads (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     name            varchar(60) NOT NULL,                  -- Maintenance, Sinking fund, Water …
     description     text,
     calculation     text NOT NULL CHECK (calculation IN ('fixed', 'per_sqft', 'per_flat_type')),
@@ -83,20 +78,24 @@ CREATE TABLE charge_heads (
     is_active       boolean NOT NULL DEFAULT true,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id),
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id),
+    UNIQUE (society_id, id),
     CHECK (calculation <> 'fixed' OR amount IS NOT NULL),
     CHECK (calculation <> 'per_sqft' OR rate_per_sqft IS NOT NULL)
 );
-CREATE UNIQUE INDEX charge_heads_name_uq ON charge_heads (lower(name));
+CREATE UNIQUE INDEX charge_heads_name_uq ON charge_heads (society_id, lower(name));
 
 CREATE TABLE charge_head_rates (
-    charge_head_id  uuid NOT NULL REFERENCES charge_heads (id),
-    flat_type_id    uuid NOT NULL REFERENCES flat_types (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    charge_head_id  uuid NOT NULL,
+    flat_type_id    uuid NOT NULL,
     amount          numeric(12,2) NOT NULL CHECK (amount >= 0),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    updated_by      uuid REFERENCES platform.users (id),
-    PRIMARY KEY (charge_head_id, flat_type_id)
+    updated_by      uuid REFERENCES users (id),
+    PRIMARY KEY (charge_head_id, flat_type_id),
+    FOREIGN KEY (society_id, charge_head_id) REFERENCES charge_heads (society_id, id),
+    FOREIGN KEY (society_id, flat_type_id)   REFERENCES flat_types (society_id, id)
 );
 
 
@@ -105,6 +104,7 @@ CREATE TABLE charge_head_rates (
 -- -----------------------------------------------------------------------------
 CREATE TABLE billing_cycles (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     name            varchar(40) NOT NULL,                  -- "November 2026"
     period_start    date NOT NULL,
     period_end      date NOT NULL,
@@ -112,26 +112,28 @@ CREATE TABLE billing_cycles (
     due_date        date NOT NULL,
     status          text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'issued', 'closed')),
     issued_at       timestamptz,
-    issued_by       uuid REFERENCES platform.users (id),
+    issued_by       uuid REFERENCES users (id),
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id),
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id),
+    UNIQUE (society_id, id),
     CHECK (period_end >= period_start),
     CHECK (due_date >= bill_date),
     CHECK (status = 'draft' OR (issued_at IS NOT NULL AND issued_by IS NOT NULL)),
-    UNIQUE (period_start, period_end)
+    UNIQUE (society_id, period_start, period_end)
 );
 
 CREATE TABLE bills (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    bill_number             varchar(30) NOT NULL UNIQUE,
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    bill_number             varchar(30) NOT NULL,
     kind                    text NOT NULL DEFAULT 'regular'
                             CHECK (kind IN ('regular', 'adhoc', 'opening_balance')),
-    billing_cycle_id        uuid REFERENCES billing_cycles (id),
-    flat_id                 uuid NOT NULL REFERENCES flats (id),
+    billing_cycle_id        uuid,
+    flat_id                 uuid NOT NULL,
     billing_party           text NOT NULL CHECK (billing_party IN ('owner', 'tenant')),   -- FR-14
-    billed_to_resident_id   uuid REFERENCES residents (id),
+    billed_to_resident_id   uuid,
     bill_date               date NOT NULL,
     due_date                date NOT NULL,
     subtotal                numeric(12,2) NOT NULL CHECK (subtotal >= 0),
@@ -145,8 +147,13 @@ CREATE TABLE bills (
     cancelled_reason        text,
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
-    created_by              uuid REFERENCES platform.users (id),
-    updated_by              uuid REFERENCES platform.users (id),
+    created_by              uuid REFERENCES users (id),
+    updated_by              uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, billing_cycle_id)      REFERENCES billing_cycles (society_id, id),
+    FOREIGN KEY (society_id, flat_id)               REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, billed_to_resident_id) REFERENCES residents (society_id, id),
+    UNIQUE (society_id, id),
+    UNIQUE (society_id, bill_number),
     CHECK (total_amount = subtotal + tax_amount + late_fee),
     CHECK (amount_paid <= total_amount),
     CHECK ((kind = 'regular') = (billing_cycle_id IS NOT NULL)),
@@ -158,19 +165,22 @@ CREATE TABLE bills (
 CREATE UNIQUE INDEX bills_cycle_flat_uq ON bills (billing_cycle_id, flat_id)
     WHERE kind = 'regular' AND status <> 'cancelled';
 CREATE INDEX bills_flat_idx ON bills (flat_id, bill_date DESC);
-CREATE INDEX bills_open_idx ON bills (due_date) WHERE status IN ('issued', 'partially_paid');
+CREATE INDEX bills_open_idx ON bills (society_id, due_date) WHERE status IN ('issued', 'partially_paid');
 
 CREATE TABLE bill_lines (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    bill_id         uuid NOT NULL REFERENCES bills (id),
-    charge_head_id  uuid REFERENCES charge_heads (id),       -- NULL for a one-off line
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    bill_id         uuid NOT NULL,
+    charge_head_id  uuid,                                    -- NULL for a one-off line
     description     varchar(200) NOT NULL,
     quantity        numeric(10,2) NOT NULL DEFAULT 1 CHECK (quantity > 0),   -- sq ft for per_sqft
     rate            numeric(12,4) NOT NULL CHECK (rate >= 0),
     amount          numeric(12,2) NOT NULL CHECK (amount >= 0),
     tax_percent     numeric(5,2) NOT NULL DEFAULT 0 CHECK (tax_percent BETWEEN 0 AND 28),
     tax_amount      numeric(12,2) NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
-    created_at      timestamptz NOT NULL DEFAULT now()
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (society_id, bill_id)        REFERENCES bills (society_id, id),
+    FOREIGN KEY (society_id, charge_head_id) REFERENCES charge_heads (society_id, id)
 );
 CREATE INDEX bill_lines_bill_idx ON bill_lines (bill_id);
 
@@ -180,9 +190,10 @@ CREATE INDEX bill_lines_bill_idx ON bill_lines (bill_id);
 -- -----------------------------------------------------------------------------
 CREATE TABLE payments (
     id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    receipt_number          varchar(30) UNIQUE,           -- given when the payment succeeds
-    flat_id                 uuid NOT NULL REFERENCES flats (id),
-    paid_by_resident_id     uuid REFERENCES residents (id),
+    society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    receipt_number          varchar(30),                  -- given when the payment succeeds
+    flat_id                 uuid NOT NULL,
+    paid_by_resident_id     uuid,
     amount                  numeric(12,2) NOT NULL CHECK (amount > 0),
     channel                 text NOT NULL CHECK (channel IN ('online', 'offline')),
     method                  text NOT NULL CHECK (method IN
@@ -195,11 +206,15 @@ CREATE TABLE payments (
     paid_at                 timestamptz,
     failure_reason          text,
     refunded_at             timestamptz,
-    recorded_by             uuid REFERENCES platform.users (id),   -- staff, for offline payments
+    recorded_by             uuid REFERENCES users (id),   -- staff, for offline payments
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
-    created_by              uuid REFERENCES platform.users (id),
-    updated_by              uuid REFERENCES platform.users (id),
+    created_by              uuid REFERENCES users (id),
+    updated_by              uuid REFERENCES users (id),
+    FOREIGN KEY (society_id, flat_id)             REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, paid_by_resident_id) REFERENCES residents (society_id, id),
+    UNIQUE (society_id, id),
+    UNIQUE (society_id, receipt_number),
     CHECK (channel <> 'online' OR gateway_order_id IS NOT NULL),
     CHECK (channel <> 'offline' OR recorded_by IS NOT NULL),
     CHECK (method <> 'cheque' OR reference IS NOT NULL),
@@ -207,23 +222,26 @@ CREATE TABLE payments (
     CHECK (status <> 'refunded' OR refunded_at IS NOT NULL),
     CHECK (status NOT IN ('failed', 'bounced') OR failure_reason IS NOT NULL)
 );
-CREATE UNIQUE INDEX payments_gateway_uq ON payments (gateway_payment_id) WHERE gateway_payment_id IS NOT NULL;
+CREATE UNIQUE INDEX payments_gateway_uq ON payments (society_id, gateway_payment_id) WHERE gateway_payment_id IS NOT NULL;
 CREATE INDEX payments_flat_idx    ON payments (flat_id, created_at DESC);
-CREATE INDEX payments_pending_idx ON payments (created_at) WHERE status = 'pending';
+CREATE INDEX payments_pending_idx ON payments (society_id, created_at) WHERE status = 'pending';
 
 CREATE TABLE payment_allocations (
-    payment_id      uuid NOT NULL REFERENCES payments (id),
-    bill_id         uuid NOT NULL REFERENCES bills (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    payment_id      uuid NOT NULL,
+    bill_id         uuid NOT NULL,
     amount          numeric(12,2) NOT NULL CHECK (amount > 0),
     created_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    PRIMARY KEY (payment_id, bill_id)
+    created_by      uuid REFERENCES users (id),
+    PRIMARY KEY (payment_id, bill_id),
+    FOREIGN KEY (society_id, payment_id) REFERENCES payments (society_id, id),
+    FOREIGN KEY (society_id, bill_id)    REFERENCES bills (society_id, id)
 );
 CREATE INDEX payment_allocations_bill_idx ON payment_allocations (bill_id);
 
 -- Recalculate what has been paid on a bill from its succeeded payments
 CREATE FUNCTION recompute_bill_payment(p_bill_id uuid) RETURNS void
-LANGUAGE sql SET search_path FROM CURRENT AS $$
+LANGUAGE sql SET search_path = app AS $$
     UPDATE bills b
        SET amount_paid = x.paid,
            status = CASE
@@ -241,7 +259,7 @@ $$;
 
 -- Allocations: only to issued bills of the same flat, never more than the payment or the bill
 CREATE FUNCTION payment_allocations_check() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 DECLARE
     v_pay   payments%ROWTYPE;
     v_bill  bills%ROWTYPE;
@@ -271,7 +289,7 @@ CREATE TRIGGER payment_allocations_check
     FOR EACH ROW EXECUTE FUNCTION payment_allocations_check();
 
 CREATE FUNCTION payment_allocations_after() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
     PERFORM recompute_bill_payment(NEW.bill_id);
     RETURN NULL;
@@ -283,7 +301,7 @@ CREATE TRIGGER payment_allocations_after
 
 -- A payment succeeding, failing, bouncing or being refunded changes its bills
 CREATE FUNCTION payments_status_after() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 DECLARE
     v_bill uuid;
 BEGIN
@@ -304,6 +322,7 @@ CREATE TRIGGER payments_status_after
 -- -----------------------------------------------------------------------------
 CREATE TABLE expenses (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     category            varchar(60) NOT NULL,          -- Security agency, Electricity, Repairs …
     vendor_name         varchar(100),
     description         text,
@@ -314,19 +333,20 @@ CREATE TABLE expenses (
     attachment_url      text,                          -- invoice or receipt scan
     status              text NOT NULL DEFAULT 'submitted'
                         CHECK (status IN ('submitted', 'approved', 'rejected', 'paid')),
-    approved_by         uuid REFERENCES platform.users (id),
+    approved_by         uuid REFERENCES users (id),
     approved_at         timestamptz,
     rejection_reason    text,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
-    created_by          uuid REFERENCES platform.users (id),
-    updated_by          uuid REFERENCES platform.users (id),
+    created_by          uuid REFERENCES users (id),
+    updated_by          uuid REFERENCES users (id),
+    UNIQUE (society_id, id),
     CHECK (status NOT IN ('approved', 'paid') OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
     CHECK (status <> 'rejected' OR rejection_reason IS NOT NULL),
     CHECK (approved_by IS NULL OR approved_by IS DISTINCT FROM created_by)   -- no self-approval
 );
-CREATE INDEX expenses_date_idx ON expenses (expense_date DESC);
-CREATE INDEX expenses_open_idx ON expenses (created_at) WHERE status = 'submitted';
+CREATE INDEX expenses_date_idx ON expenses (society_id, expense_date DESC);
+CREATE INDEX expenses_open_idx ON expenses (society_id, created_at) WHERE status = 'submitted';
 
 
 -- -----------------------------------------------------------------------------
@@ -334,7 +354,7 @@ CREATE INDEX expenses_open_idx ON expenses (created_at) WHERE status = 'submitte
 -- -----------------------------------------------------------------------------
 
 -- What each flat owes (issued and part-paid bills)
-CREATE VIEW v_flat_dues AS
+CREATE VIEW v_flat_dues WITH (security_invoker = true) AS
 SELECT f.id AS flat_id, b2.name AS block_name, f.flat_number,
        coalesce(sum(b.total_amount), 0)                 AS billed,
        coalesce(sum(b.amount_paid), 0)                  AS paid,
@@ -347,7 +367,7 @@ SELECT f.id AS flat_id, b2.name AS block_name, f.flat_number,
  GROUP BY f.id, b2.name, f.flat_number;
 
 -- Collection per billing cycle
-CREATE VIEW v_cycle_collection AS
+CREATE VIEW v_cycle_collection WITH (security_invoker = true) AS
 SELECT c.id AS billing_cycle_id, c.name, c.due_date,
        count(b.id)                          AS bills,
        coalesce(sum(b.total_amount), 0)     AS billed,
@@ -359,7 +379,23 @@ SELECT c.id AS billing_cycle_id, c.name, c.due_date,
 
 
 -- -----------------------------------------------------------------------------
--- updated_at triggers
+-- New apartments get their finance settings row
+-- -----------------------------------------------------------------------------
+CREATE FUNCTION init_society_accounting_finance(p_society uuid) RETURNS void
+LANGUAGE sql SET search_path = app AS $$
+    INSERT INTO finance_settings (society_id) VALUES (p_society);
+$$;
+REVOKE ALL ON FUNCTION init_society_accounting_finance(uuid) FROM PUBLIC;
+
+CREATE TRIGGER societies_init_03_accounting_finance
+    AFTER INSERT ON societies
+    FOR EACH ROW EXECUTE FUNCTION society_init_trigger('init_society_accounting_finance');
+
+SELECT init_society_accounting_finance(id) FROM societies;   -- apartments that already exist
+
+
+-- -----------------------------------------------------------------------------
+-- updated_at triggers and isolation
 -- -----------------------------------------------------------------------------
 DO $$
 DECLARE t text;
@@ -369,9 +405,20 @@ BEGIN
         'bills', 'payments', 'expenses'
     ] LOOP
         EXECUTE format(
-            'CREATE TRIGGER %I BEFORE UPDATE ON %I.%I
-                 FOR EACH ROW EXECUTE FUNCTION platform.set_updated_at()',
-            t || '_updated_at', current_schema(), t);
+            'CREATE TRIGGER %I BEFORE UPDATE ON app.%I
+                 FOR EACH ROW EXECUTE FUNCTION app.set_updated_at()',
+            t || '_updated_at', t);
     END LOOP;
 END;
 $$;
+
+SELECT enable_society_isolation(t::regclass)
+  FROM unnest(ARRAY[
+        'finance_settings', 'number_sequences', 'charge_heads', 'charge_head_rates',
+        'billing_cycles', 'bills', 'bill_lines', 'payments', 'payment_allocations', 'expenses'
+       ]) AS t;
+
+SELECT check_society_isolation();
+INSERT INTO schema_migrations (version, name) VALUES (3, 'accounting_finance');
+
+COMMIT;

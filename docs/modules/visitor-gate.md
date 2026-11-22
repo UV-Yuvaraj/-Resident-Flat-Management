@@ -1,6 +1,6 @@
 # Visitor & Gate Management — Tables and User Flows
 
-**Module code:** `visitor_gate` · **Needs:** Resident & Flat · **Tables:** [db/tenant/migrations/0002_visitor_gate.sql](../../db/tenant/migrations/0002_visitor_gate.sql)
+**Module code:** `visitor_gate` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0002_visitor_gate.sql](../../db/migrations/0002_visitor_gate.sql)
 **Status:** Draft for client review · 15 November 2026
 
 > No requirements document exists yet for this module. This design is a starting point drawn from how residential gate apps usually work. Every assumption is listed in §8 for the client to confirm.

@@ -1,6 +1,6 @@
 # Facility & Utility — Database Design
 
-**Module code:** `facility_utility` · **Needs:** Resident & Flat · **Tables:** [db/tenant/migrations/0009_facility_utility.sql](../../db/tenant/migrations/0009_facility_utility.sql)
+**Module code:** `facility_utility` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0009_facility_utility.sql](../../db/migrations/0009_facility_utility.sql)
 **Status:** Draft for client review · 15 November 2026 · Screens and user flows to follow
 
 > No requirements document exists yet for this module. Assumptions are listed in §5.

@@ -1,6 +1,6 @@
 # Accounting & Finance — Tables and User Flows
 
-**Module code:** `accounting_finance` · **Needs:** Resident & Flat · **Tables:** [db/tenant/migrations/0003_accounting_finance.sql](../../db/tenant/migrations/0003_accounting_finance.sql)
+**Module code:** `accounting_finance` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0003_accounting_finance.sql](../../db/migrations/0003_accounting_finance.sql)
 **Status:** Draft for client review · 15 November 2026
 
 > No requirements document exists yet for this module. This design covers maintenance billing and collection, the part every society needs. Full double-entry bookkeeping (ledgers, balance sheet) is out of scope for this draft. Assumptions are listed in §8.

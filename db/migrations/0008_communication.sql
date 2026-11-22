@@ -1,20 +1,14 @@
 -- =============================================================================
--- SMART GATE — Tenant migration 8: Communication (module communication)
+-- SMART GATE — Migration 8: Communication (module communication)
 -- Design: docs/modules/communication.md
 --
 -- Notices to everyone or to chosen blocks, flats or roles; polls; society documents;
 -- and the notification centre every module writes to (push, SMS, email, in-app).
--- Run with search_path set to the apartment schema.
+-- Follows the apartment-table conventions in migration 1.
 -- =============================================================================
 
-DO $$
-BEGIN
-    IF current_schema() IS NULL OR current_schema() !~ '^apt_[a-z0-9_]{3,40}$' THEN
-        RAISE EXCEPTION 'search_path must start with the apartment schema (apt_...); current schema is %',
-            coalesce(current_schema(), '(none)');
-    END IF;
-END;
-$$;
+BEGIN;
+SET LOCAL search_path TO app;
 
 
 -- -----------------------------------------------------------------------------
@@ -22,6 +16,7 @@ $$;
 -- -----------------------------------------------------------------------------
 CREATE TABLE notices (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     title               varchar(150) NOT NULL CHECK (char_length(btrim(title)) >= 3),
     body                text NOT NULL,
     category            text NOT NULL DEFAULT 'general' CHECK (category IN
@@ -38,31 +33,38 @@ CREATE TABLE notices (
     expires_at          timestamptz,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
-    created_by          uuid REFERENCES platform.users (id),
-    updated_by          uuid REFERENCES platform.users (id),
+    created_by          uuid REFERENCES users (id),
+    updated_by          uuid REFERENCES users (id),
+    UNIQUE (society_id, id),
     CHECK (status <> 'scheduled' OR publish_at IS NOT NULL),
     CHECK (status <> 'published' OR published_at IS NOT NULL),
     CHECK (expires_at IS NULL OR expires_at > coalesce(published_at, publish_at, created_at))
 );
-CREATE INDEX notices_live_idx ON notices (published_at DESC) WHERE status = 'published';
+CREATE INDEX notices_live_idx ON notices (society_id, published_at DESC) WHERE status = 'published';
 
 -- When audience = 'selected': each row adds a block, a flat, or a role (e.g. all owners)
 CREATE TABLE notice_audiences (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    notice_id       uuid NOT NULL REFERENCES notices (id),
-    block_id        uuid REFERENCES blocks (id),
-    flat_id         uuid REFERENCES flats (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    notice_id       uuid NOT NULL,
+    block_id        uuid,
+    flat_id         uuid,
     role_code       varchar(40),             -- owner, tenant, family, guard, accountant …
+    FOREIGN KEY (society_id, notice_id) REFERENCES notices (society_id, id),
+    FOREIGN KEY (society_id, block_id)  REFERENCES blocks (society_id, id),
+    FOREIGN KEY (society_id, flat_id)   REFERENCES flats (society_id, id),
     CHECK (num_nonnulls(block_id, flat_id, role_code) = 1)
 );
 CREATE INDEX notice_audiences_notice_idx ON notice_audiences (notice_id);
 
 CREATE TABLE notice_reads (
-    notice_id       uuid NOT NULL REFERENCES notices (id),
-    user_id         uuid NOT NULL REFERENCES platform.users (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    notice_id       uuid NOT NULL,
+    user_id         uuid NOT NULL REFERENCES users (id),
     read_at         timestamptz NOT NULL DEFAULT now(),
     acknowledged_at timestamptz,
-    PRIMARY KEY (notice_id, user_id)
+    PRIMARY KEY (notice_id, user_id),
+    FOREIGN KEY (society_id, notice_id) REFERENCES notices (society_id, id)
 );
 
 
@@ -71,6 +73,7 @@ CREATE TABLE notice_reads (
 -- -----------------------------------------------------------------------------
 CREATE TABLE polls (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     title               varchar(150) NOT NULL,
     description         text,
     vote_per            text NOT NULL DEFAULT 'flat' CHECK (vote_per IN ('flat', 'resident')),
@@ -83,30 +86,37 @@ CREATE TABLE polls (
     status              text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'open', 'closed', 'cancelled')),
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
-    created_by          uuid REFERENCES platform.users (id),
-    updated_by          uuid REFERENCES platform.users (id),
+    created_by          uuid REFERENCES users (id),
+    updated_by          uuid REFERENCES users (id),
+    UNIQUE (society_id, id),
     CHECK (ends_at > starts_at)
 );
 
 CREATE TABLE poll_options (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    poll_id         uuid NOT NULL REFERENCES polls (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    poll_id         uuid NOT NULL,
     label           varchar(150) NOT NULL,
     sort_order      smallint NOT NULL DEFAULT 0,
+    FOREIGN KEY (society_id, poll_id) REFERENCES polls (society_id, id),
     UNIQUE (poll_id, sort_order),
     UNIQUE (poll_id, id)
 );
 
 CREATE TABLE poll_votes (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     poll_id         uuid NOT NULL,
     option_id       uuid NOT NULL,
-    flat_id         uuid NOT NULL REFERENCES flats (id),
-    resident_id     uuid NOT NULL REFERENCES residents (id),
+    flat_id         uuid NOT NULL,
+    resident_id     uuid NOT NULL,
     voter_key       uuid NOT NULL,          -- flat_id or resident_id, depending on the poll (set by trigger)
     single_choice   boolean NOT NULL,       -- copied from the poll by the trigger
     voted_at        timestamptz NOT NULL DEFAULT now(),
-    FOREIGN KEY (poll_id, option_id) REFERENCES poll_options (poll_id, id),   -- option belongs to this poll
+    FOREIGN KEY (society_id, poll_id)     REFERENCES polls (society_id, id),
+    FOREIGN KEY (poll_id, option_id)      REFERENCES poll_options (poll_id, id),   -- option belongs to this poll
+    FOREIGN KEY (society_id, flat_id)     REFERENCES flats (society_id, id),
+    FOREIGN KEY (society_id, resident_id) REFERENCES residents (society_id, id),
     UNIQUE (poll_id, voter_key, option_id)
 );
 -- Single-choice polls: one vote per flat or resident, even if two family members tap at once
@@ -116,7 +126,7 @@ CREATE INDEX poll_votes_poll_idx ON poll_votes (poll_id, option_id);
 -- One vote per flat or per resident (or one per option when several are allowed),
 -- only while the poll is open, only by eligible voters
 CREATE FUNCTION poll_votes_check() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SET search_path = app AS $$
 DECLARE
     p       polls%ROWTYPE;
     v_role  text;
@@ -141,7 +151,7 @@ CREATE TRIGGER poll_votes_check
     BEFORE INSERT ON poll_votes
     FOR EACH ROW EXECUTE FUNCTION poll_votes_check();
 
-CREATE VIEW v_poll_results AS
+CREATE VIEW v_poll_results WITH (security_invoker = true) AS
 SELECT o.poll_id, o.id AS option_id, o.label, o.sort_order, count(v.id) AS votes
   FROM poll_options o
   LEFT JOIN poll_votes v ON v.option_id = o.id
@@ -153,6 +163,7 @@ SELECT o.poll_id, o.id AS option_id, o.label, o.sort_order, count(v.id) AS votes
 -- -----------------------------------------------------------------------------
 CREATE TABLE society_documents (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     title           varchar(150) NOT NULL,
     category        text NOT NULL DEFAULT 'other' CHECK (category IN
                         ('byelaws', 'minutes', 'circular', 'financial', 'legal', 'form', 'other')),
@@ -161,18 +172,19 @@ CREATE TABLE society_documents (
     is_active       boolean NOT NULL DEFAULT true,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    created_by      uuid REFERENCES platform.users (id),
-    updated_by      uuid REFERENCES platform.users (id)
+    created_by      uuid REFERENCES users (id),
+    updated_by      uuid REFERENCES users (id)
 );
 
 
 -- -----------------------------------------------------------------------------
 -- Notification centre: every module writes here; a worker sends push / SMS / email
--- and the app reads the in-app list. Exists in every apartment, whichever modules are on.
+-- and the app reads the in-app list. Used in every apartment, whichever modules are on.
 -- -----------------------------------------------------------------------------
 CREATE TABLE notifications (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    user_id         uuid NOT NULL REFERENCES platform.users (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    user_id         uuid NOT NULL REFERENCES users (id),
     channel         text NOT NULL CHECK (channel IN ('push', 'sms', 'email', 'in_app')),
     module_code     varchar(40) NOT NULL,               -- which module sent it
     template        varchar(60) NOT NULL,               -- 'visitor_waiting', 'bill_issued' …
@@ -191,29 +203,42 @@ CREATE TABLE notifications (
     CHECK (status <> 'failed' OR error IS NOT NULL),
     CHECK (status <> 'read' OR read_at IS NOT NULL)
 );
-CREATE INDEX notifications_queue_idx ON notifications (priority DESC, created_at) WHERE status = 'queued';
-CREATE INDEX notifications_user_idx  ON notifications (user_id, created_at DESC);
-CREATE INDEX notifications_unread_idx ON notifications (user_id) WHERE channel = 'in_app' AND status <> 'read';
+CREATE INDEX notifications_queue_idx  ON notifications (society_id, priority DESC, created_at) WHERE status = 'queued';
+CREATE INDEX notifications_user_idx   ON notifications (society_id, user_id, created_at DESC);
+CREATE INDEX notifications_unread_idx ON notifications (society_id, user_id) WHERE channel = 'in_app' AND status <> 'read';
 
--- Per-person choices: which kinds of messages they want, on which channel
+-- Per-person choices in this apartment: which kinds of messages they want, on which channel
 CREATE TABLE notification_preferences (
-    user_id         uuid NOT NULL REFERENCES platform.users (id),
+    society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
+    user_id         uuid NOT NULL REFERENCES users (id),
     template        varchar(60) NOT NULL,
     channel         text NOT NULL CHECK (channel IN ('push', 'sms', 'email')),
     is_enabled      boolean NOT NULL DEFAULT true,
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, template, channel)
+    PRIMARY KEY (society_id, user_id, template, channel)
 );
 
 
+-- -----------------------------------------------------------------------------
+-- updated_at triggers and isolation
+-- -----------------------------------------------------------------------------
 DO $$
 DECLARE t text;
 BEGIN
     FOREACH t IN ARRAY ARRAY['notices', 'polls', 'society_documents', 'notification_preferences'] LOOP
         EXECUTE format(
-            'CREATE TRIGGER %I BEFORE UPDATE ON %I.%I
-                 FOR EACH ROW EXECUTE FUNCTION platform.set_updated_at()',
-            t || '_updated_at', current_schema(), t);
+            'CREATE TRIGGER %I BEFORE UPDATE ON app.%I
+                 FOR EACH ROW EXECUTE FUNCTION app.set_updated_at()',
+            t || '_updated_at', t);
     END LOOP;
 END;
 $$;
+
+SELECT enable_society_isolation(t::regclass)
+  FROM unnest(ARRAY['notices', 'notice_audiences', 'notice_reads', 'polls', 'poll_options',
+                    'poll_votes', 'society_documents', 'notifications', 'notification_preferences']) AS t;
+
+SELECT check_society_isolation();
+INSERT INTO schema_migrations (version, name) VALUES (8, 'communication');
+
+COMMIT;

@@ -1,10 +1,11 @@
 -- =============================================================================
 -- SMART GATE — Platform reference data: modules, permissions, default roles
--- Run after db/platform.sql. Safe to re-run (existing rows are left alone).
+-- Run after the migrations in db/migrations/ (db/setup.sql does both).
+-- Safe to re-run (existing rows are left alone).
 --
 -- The default role permissions reproduce the PRD §8 Roles and Permissions table.
 -- Order matters: role_module_defaults must exist before any apartment switches a
--- module on, so run this file before provisioning the first apartment.
+-- module on, so run this file before creating the first apartment.
 -- The super admin changes them later through the portal; this file only sets the
 -- starting point. Each future module adds its own permissions in a migration.
 -- =============================================================================
@@ -14,7 +15,7 @@ BEGIN;
 -- -----------------------------------------------------------------------------
 -- Modules (PRD §1). Resident & Flat is the core every other module reads from.
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.modules (code, name, is_core, sort_order, default_config, config_schema) VALUES
+INSERT INTO app.modules (code, name, is_core, sort_order, default_config, config_schema) VALUES
     ('resident_flat', 'Resident & Flat Management', true, 1,
      '{"allow_self_signup": true, "allow_bulk_import": true}',
      '{"type": "object", "additionalProperties": false, "properties": {
@@ -32,8 +33,8 @@ INSERT INTO platform.modules (code, name, is_core, sort_order, default_config, c
 ON CONFLICT (code) DO NOTHING;
 
 -- Every other module needs Resident & Flat
-INSERT INTO platform.module_dependencies (module_code, requires_code)
-SELECT code, 'resident_flat' FROM platform.modules WHERE code <> 'resident_flat'
+INSERT INTO app.module_dependencies (module_code, requires_code)
+SELECT code, 'resident_flat' FROM app.modules WHERE code <> 'resident_flat'
 ON CONFLICT DO NOTHING;
 
 
@@ -41,7 +42,7 @@ ON CONFLICT DO NOTHING;
 -- Permissions for Resident & Flat Management
 -- "delete" means deactivate or remove from a flat; nothing with history is erased.
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('resident_flat.structure.create', 'resident_flat', 'structure', 'create',
         'Create blocks, floors and flats', ARRAY['society_admin'], 'Only society admins manage the building structure'),
@@ -106,7 +107,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Permissions for Visitor & Gate Management  (docs/modules/visitor-gate.md)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('visitor_gate.visits.create',  'visitor_gate', 'visits', 'create',
         'Log a visitor arriving at the gate', ARRAY['society_admin', 'security_supervisor', 'guard'],
@@ -154,7 +155,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Permissions for Accounting & Finance  (docs/modules/accounting-finance.md)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('accounting_finance.charges.create', 'accounting_finance', 'charges', 'create',
         'Add a charge head (maintenance, sinking fund …)', ARRAY['society_admin', 'accountant'], 'Only finance staff set charges'),
@@ -201,7 +202,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Permissions for Maintenance & Helpdesk  (docs/modules/maintenance-helpdesk.md)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('maintenance_helpdesk.tickets.create',  'maintenance_helpdesk', 'tickets', 'create',
         'Raise a complaint', NULL, NULL),
@@ -238,7 +239,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Permissions for Vendor & Domestic Help  (docs/modules/vendor-help.md)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('vendor_help.helpers.create',  'vendor_help', 'helpers', 'create',
         'Register a daily helper, or add one to a flat', ARRAY['society_admin', 'security_supervisor', 'owner', 'tenant'],
@@ -283,7 +284,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Permissions for Amenities & Facility Booking  (docs/modules/amenities-booking.md)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('amenities_booking.amenities.create', 'amenities_booking', 'amenities', 'create',
         'Add an amenity', ARRAY['society_admin', 'facility_manager'], 'Only admins and facility managers manage amenities'),
@@ -315,7 +316,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Permissions for Vehicle & Parking  (docs/modules/vehicle-parking.md)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('vehicle_parking.slots.create',  'vehicle_parking', 'slots', 'create',
         'Add parking slots', ARRAY['society_admin', 'security_supervisor'], 'Only admins and supervisors manage slots'),
@@ -362,7 +363,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Permissions for Communication  (docs/modules/communication.md)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('communication.notices.create', 'communication', 'notices', 'create',
         'Write and publish a notice', ARRAY['society_admin', 'accountant', 'security_supervisor', 'facility_manager'],
@@ -397,7 +398,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Permissions for Facility & Utility  (docs/modules/facility-utility.md)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('facility_utility.assets.create', 'facility_utility', 'assets', 'create',
         'Add an asset', ARRAY['society_admin', 'facility_manager'], 'Only admins and facility managers manage assets'),
@@ -438,7 +439,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Permissions for Reports & Analytics  (docs/modules/reports-analytics.md)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.permissions
+INSERT INTO app.permissions
     (code, module_code, resource, action, description, allowed_base_codes, guardrail_reason) VALUES
     ('reports_analytics.reports.read',   'reports_analytics', 'reports', 'read',
         'Open dashboards and reports', ARRAY['society_admin', 'accountant', 'security_supervisor', 'facility_manager'],
@@ -460,7 +461,7 @@ ON CONFLICT (code) DO NOTHING;
 -- -----------------------------------------------------------------------------
 -- Default roles (available to every apartment)
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.roles (society_id, code, name, kind, base_code, is_system) VALUES
+INSERT INTO app.roles (society_id, code, name, kind, base_code, is_system) VALUES
     (NULL, 'society_admin',       'Society Admin',       'staff',    'society_admin',       true),
     (NULL, 'accountant',          'Accountant',          'staff',    'accountant',          true),
     (NULL, 'security_supervisor', 'Security Supervisor', 'staff',    'security_supervisor', true),
@@ -477,14 +478,14 @@ ON CONFLICT DO NOTHING;
 -- -----------------------------------------------------------------------------
 
 -- Society Admin: everything in every module
-INSERT INTO platform.role_permissions (role_id, permission_code, scope)
+INSERT INTO app.role_permissions (role_id, permission_code, scope)
 SELECT r.id, p.code, 'all'
-  FROM platform.roles r
-  CROSS JOIN platform.permissions p
+  FROM app.roles r
+  CROSS JOIN app.permissions p
  WHERE r.society_id IS NULL AND r.code = 'society_admin'
 ON CONFLICT DO NOTHING;
 
-INSERT INTO platform.role_permissions (role_id, permission_code, scope)
+INSERT INTO app.role_permissions (role_id, permission_code, scope)
 SELECT r.id, g.permission_code, g.scope
   FROM (VALUES
         -- Accountant: view directory and mobile numbers, export
@@ -522,11 +523,11 @@ SELECT r.id, g.permission_code, g.scope
         ('facility_manager', 'resident_flat.structure.read', 'all'),
         ('facility_manager', 'resident_flat.residents.read', 'all')
        ) AS g (role_code, permission_code, scope)
-  JOIN platform.roles r ON r.society_id IS NULL AND r.code = g.role_code
+  JOIN app.roles r ON r.society_id IS NULL AND r.code = g.role_code
 ON CONFLICT DO NOTHING;
 
 -- Default grants for Visitor & Gate, Accounting & Finance, Maintenance & Helpdesk
-INSERT INTO platform.role_permissions (role_id, permission_code, scope)
+INSERT INTO app.role_permissions (role_id, permission_code, scope)
 SELECT r.id, g.permission_code, g.scope
   FROM (VALUES
         -- Visitor & Gate: supervisor runs the gate, guards log visitors, residents decide
@@ -614,13 +615,13 @@ SELECT r.id, g.permission_code, g.scope
         ('family', 'maintenance_helpdesk.tickets.comment',   'own_flat'),
         ('family', 'maintenance_helpdesk.categories.read',   'own_flat')
        ) AS g (role_code, permission_code, scope)
-  JOIN platform.roles r ON r.society_id IS NULL AND r.code = g.role_code
+  JOIN app.roles r ON r.society_id IS NULL AND r.code = g.role_code
 ON CONFLICT DO NOTHING;
 
 -- Default grants for the remaining six modules.
 -- For society-wide things (amenities, notices, vendors, tariffs), a resident's 'own_flat'
 -- scope means "what is offered to my flat" (DB.md D16).
-INSERT INTO platform.role_permissions (role_id, permission_code, scope)
+INSERT INTO app.role_permissions (role_id, permission_code, scope)
 SELECT r.id, g.permission_code, g.scope
   FROM (VALUES
         -- Vendor & Domestic Help
@@ -787,7 +788,7 @@ SELECT r.id, g.permission_code, g.scope
         ('accountant', 'reports_analytics.schedules.update', 'all'),
         ('accountant', 'reports_analytics.schedules.delete', 'all')
        ) AS g (role_code, permission_code, scope)
-  JOIN platform.roles r ON r.society_id IS NULL AND r.code = g.role_code
+  JOIN app.roles r ON r.society_id IS NULL AND r.code = g.role_code
 ON CONFLICT DO NOTHING;
 
 
@@ -796,7 +797,7 @@ ON CONFLICT DO NOTHING;
 -- Society admins always see every switched-on module, so they are not listed.
 -- These are starting suggestions for the client to confirm (DB.md D12).
 -- -----------------------------------------------------------------------------
-INSERT INTO platform.role_module_defaults (role_code, module_code)
+INSERT INTO app.role_module_defaults (role_code, module_code)
 SELECT g.role_code, g.module_code
   FROM (VALUES
         ('accountant',          'resident_flat'),

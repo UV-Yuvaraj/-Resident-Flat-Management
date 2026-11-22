@@ -1,6 +1,6 @@
 # Vendor & Domestic Help — Database Design
 
-**Module code:** `vendor_help` · **Needs:** Resident & Flat · **Tables:** [db/tenant/migrations/0005_vendor_help.sql](../../db/tenant/migrations/0005_vendor_help.sql)
+**Module code:** `vendor_help` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0005_vendor_help.sql](../../db/migrations/0005_vendor_help.sql)
 **Status:** Draft for client review · 15 November 2026 · Screens and user flows to follow
 
 > No requirements document exists yet for this module. Assumptions are listed in §5.
