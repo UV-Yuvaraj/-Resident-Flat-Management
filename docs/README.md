@@ -26,7 +26,9 @@ If this module's data is wrong, the rest of the platform is wrong. Treat changes
 | [DB.md](DB.md) | **How the data is stored**: tables, constraints, society isolation | Writing queries, migrations or APIs; reviewing data changes |
 | [DATABASE.md](DATABASE.md) | **The whole database at a glance**: all 12 modules, every table, ER diagrams, links between modules | Finding a table, seeing how modules connect, onboarding to the data model |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | **System & software architecture** for 10M+ users on a single PostgreSQL database, caching, real-time analytics & reporting | Designing services, scaling PostgreSQL, configuring Redis/Replicas, building reports |
-| [modules/](modules/) | **Each module's tables, screens and user flows** for web and mobile | Building or testing a screen in a module |
+| [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md) | **Commercial positioning, MVP wedge & SaaS monetization** (plans, trials, renewals, KPIs) | Aligning product roadmap, pricing tiers, and pilot go-to-market |
+| [INTEGRATIONS.md](INTEGRATIONS.md) | **External integrations & hardware blueprint** (UPI/webhooks, DLT SMS/WhatsApp, S3, ANPR, Tally) | Implementing payment gateways, messaging, storage, or gate hardware |
+| [modules/](modules/) | **Each module's finalized specs, tables, screens, flows & APIs** for web and mobile | Building or testing a screen in a module |
 
 **Rule of thumb:** BRD = the "why" and "what", PRD = the "how". Every PRD requirement traces back to a BRD requirement (PRD section 17).
 
@@ -51,11 +53,13 @@ If this module's data is wrong, the rest of the platform is wrong. Treat changes
 | API endpoints | PRD §10 |
 | Performance, security, privacy targets | PRD §11, [ARCHITECTURE.md §1](ARCHITECTURE.md#1-design-goals--target-slas) |
 | High-scale single-DB, caching, analytics | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Commercial strategy & SaaS monetization | [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md) |
+| Payment gateways, SMS/WhatsApp, ANPR, Tally | [INTEGRATIONS.md](INTEGRATIONS.md) |
 | Notifications to send | PRD §12 |
 | Reports | PRD §13 |
 | How a feature is accepted | PRD §14 |
 | Release phases | PRD §15 |
-| Unresolved decisions | PRD §16 |
+| Resolved policy decisions | PRD §16, DB.md §12 |
 | BR → FR mapping | PRD §17 |
 | Terms (primary contact, billing party, etc.) | Glossary in either document |
 
@@ -185,28 +189,32 @@ Fill in names as the team is confirmed.
 
 ```
 docs/
-├── README.md       ← this guide (start here)
-├── BRD.md          ← business requirements
-├── PRD.md          ← product requirements
-├── DB.md           ← database design: rules, isolation, decisions
-├── DATABASE.md     ← database catalogue: all 12 modules and 84 tables
-├── ARCHITECTURE.md ← single-database high-scale architecture (10M+ users, caching, analytics)
-└── modules/        ← tables, screens and user flows per module
-    ├── resident-flat.md          (screens and flows)
-    ├── visitor-gate.md           (tables, screens and flows)
-    ├── accounting-finance.md     (tables, screens and flows)
-    ├── maintenance-helpdesk.md   (tables, screens and flows)
-    ├── vendor-help.md            (tables; flows to follow)
-    ├── amenities-booking.md      (tables; flows to follow)
-    ├── vehicle-parking.md        (tables; flows to follow)
-    ├── communication.md          (tables; flows to follow)
-    ├── facility-utility.md       (tables; flows to follow)
-    └── reports-analytics.md      (tables; flows to follow)
+├── README.md           ← this guide (start here)
+├── BRD.md              ← business requirements
+├── PRD.md              ← product requirements
+├── DB.md               ← database design: rules, isolation, decisions
+├── DATABASE.md         ← database catalogue: all 12 modules and 92 tables
+├── ARCHITECTURE.md     ← single-database high-scale architecture (10M+ users, caching, analytics)
+├── PRODUCT_STRATEGY.md ← commercial positioning, MVP wedge & SaaS pricing
+├── INTEGRATIONS.md     ← payment webhooks, SMS/WhatsApp, S3, gate hardware, Tally
+└── modules/            ← finalized specs, screens, user flows & APIs per module
+    ├── resident-flat.md
+    ├── visitor-gate.md
+    ├── accounting-finance.md
+    ├── maintenance-helpdesk.md
+    ├── vendor-help.md
+    ├── amenities-booking.md
+    ├── vehicle-parking.md
+    ├── communication.md
+    ├── facility-utility.md
+    └── reports-analytics.md
 db/
 ├── setup.sql                 ← run once on an empty database: every migration, then seed.sql
-├── seed.sql                  ← module list, default roles and permissions
+├── seed.sql                  ← module list, default roles, permissions and SaaS plans
+├── tests/
+│   └── verify_all.sql        ← automated RLS, partitioning, ledger balance & counter tests
 └── migrations/               ← one schema (app); each file runs once for all apartments
-    ├── 0000_platform.sql     ← logins, apartment profiles, modules, permissions, isolation helpers
+    ├── 0000_platform.sql     ← logins, apartment profiles, modules, permissions, isolation & partition helpers
     ├── 0001_resident_flat.sql
     ├── 0002_visitor_gate.sql
     ├── 0003_accounting_finance.sql
@@ -217,5 +225,6 @@ db/
     ├── 0008_communication.sql
     ├── 0009_facility_utility.sql
     ├── 0010_reports_analytics.sql
-    └── 0011_scale_and_analytics.sql
+    ├── 0011_scale_and_analytics.sql
+    └── 0012_accounting_ledger_and_saas.sql
 ```

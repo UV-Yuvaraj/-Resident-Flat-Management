@@ -195,7 +195,19 @@ INSERT INTO app.permissions
     ('accounting_finance.settings.read',   'accounting_finance', 'settings', 'read',
         'View finance settings', ARRAY['society_admin', 'accountant'], 'Only finance staff see finance settings'),
     ('accounting_finance.settings.update', 'accounting_finance', 'settings', 'update',
-        'Change prefixes, late fee rules, GSTIN', ARRAY['society_admin'], 'Only society admins change finance settings')
+        'Change prefixes, late fee rules, GSTIN', ARRAY['society_admin'], 'Only society admins change finance settings'),
+    ('accounting_finance.ledger.create', 'accounting_finance', 'ledger', 'create',
+        'Create ledger accounts and draft journal entries', ARRAY['society_admin', 'accountant'], 'Only finance staff manage ledger entries'),
+    ('accounting_finance.ledger.read',   'accounting_finance', 'ledger', 'read',
+        'View Chart of Accounts, Trial Balance, P&L and Balance Sheet', ARRAY['society_admin', 'accountant'], 'Only finance staff view books'),
+    ('accounting_finance.ledger.update', 'accounting_finance', 'ledger', 'update',
+        'Post or reverse journal entries', ARRAY['society_admin', 'accountant'], 'Only finance staff post journal entries'),
+    ('accounting_finance.ledger.export', 'accounting_finance', 'ledger', 'export',
+        'Export Tally XML / ledger statements', ARRAY['society_admin', 'accountant'], 'Only finance staff export accounting books'),
+    ('accounting_finance.reconciliation.create', 'accounting_finance', 'reconciliation', 'create',
+        'Upload bank statements and match UTR transactions', ARRAY['society_admin', 'accountant'], 'Only finance staff reconcile bank statements'),
+    ('accounting_finance.reconciliation.read',   'accounting_finance', 'reconciliation', 'read',
+        'View bank reconciliation status', ARRAY['society_admin', 'accountant'], 'Only finance staff view bank statements')
 ON CONFLICT (code) DO NOTHING;
 
 
@@ -580,6 +592,12 @@ SELECT r.id, g.permission_code, g.scope
         ('accountant', 'accounting_finance.expenses.read',   'all'),
         ('accountant', 'accounting_finance.expenses.update', 'all'),
         ('accountant', 'accounting_finance.settings.read',   'all'),
+        ('accountant', 'accounting_finance.ledger.create',   'all'),
+        ('accountant', 'accounting_finance.ledger.read',     'all'),
+        ('accountant', 'accounting_finance.ledger.update',   'all'),
+        ('accountant', 'accounting_finance.ledger.export',   'all'),
+        ('accountant', 'accounting_finance.reconciliation.create', 'all'),
+        ('accountant', 'accounting_finance.reconciliation.read',   'all'),
         ('owner',  'accounting_finance.bills.read',      'own_flat'),
         ('owner',  'accounting_finance.payments.create', 'own_flat'),
         ('owner',  'accounting_finance.payments.read',   'own_flat'),
@@ -834,5 +852,22 @@ SELECT g.role_code, g.module_code
         ('owner',  'facility_utility'),     ('tenant', 'facility_utility')
        ) AS g (role_code, module_code)
 ON CONFLICT DO NOTHING;
+
+
+-- -----------------------------------------------------------------------------
+-- Default SaaS subscription plans (Platform & Super Admin)
+-- -----------------------------------------------------------------------------
+INSERT INTO app.plans
+    (code, name, max_flats, monthly_price, annual_price, per_flat_price, trial_days, included_modules) VALUES
+    ('starter', 'Starter Gate & Directory', 150, 1999.00, 19990.00, 12.00, 14,
+     ARRAY['resident_flat', 'visitor_gate', 'communication']),
+    ('growth', 'Growth Society ERP', 1000, 4999.00, 49990.00, 18.00, 14,
+     ARRAY['resident_flat', 'visitor_gate', 'accounting_finance', 'maintenance_helpdesk',
+           'vendor_help', 'communication', 'reports_analytics']),
+    ('enterprise', 'Enterprise Township Suite', NULL, 12999.00, 129990.00, 22.00, 30,
+     ARRAY['resident_flat', 'visitor_gate', 'accounting_finance', 'maintenance_helpdesk',
+           'vendor_help', 'amenities_booking', 'vehicle_parking', 'communication',
+           'facility_utility', 'reports_analytics'])
+ON CONFLICT (code) DO NOTHING;
 
 COMMIT;

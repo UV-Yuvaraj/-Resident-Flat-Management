@@ -365,8 +365,9 @@ The schema is changed by numbered migrations in [db/migrations/](../db/migration
 | 9 | `0009_facility_utility.sql` | Facility & Utility |
 | 10 | `0010_reports_analytics.sql` | Reports & Analytics (reads every module) |
 | 11 | `0011_scale_and_analytics.sql` | High-scale counters (`society_live_counters`), `outbox_events`, `hourly_metrics`, `mv_platform_daily_metrics` |
+| 12 | `0012_accounting_ledger_and_saas.sql` | Double-entry bookkeeping (`ledger_accounts`, `journal_entries`, `bank_statements`) & SaaS subscriptions/invoices |
 
-Together they create 67 apartment tables. Later migrations may reference earlier ones (for example, amenity fees link to `bills`), never the other way round.
+Together they create 72 apartment tables (and 20 platform tables). Later migrations may reference earlier ones (for example, amenity fees link to `bills`), never the other way round.
 
 Each migration is one transaction and records itself in `schema_migrations`, whose primary key stops it running twice. When you add one:
 1. Create the next numbered file and add it to the end of [db/setup.sql](../db/setup.sql).
@@ -397,17 +398,17 @@ These choices answer points left open by the BRD and PRD. They need Product Owne
 | D2 | One person in many flats = one `residents` row, many `flat_residents` rows. The importer groups rows by mobile, so the same mobile on different flats is **not** a duplicate error | PRD §9 currently flags this as an error, which breaks BR-04 | PRD §9 |
 | D3 | RULE-04 is enforced as one active **tenant** per flat; co-tenants are recorded as family in the tenant household | Simplest reading of "one tenant household" | RULE-04 |
 | D4 | A DPDP erasure request **anonymises** a resident (personal fields cleared, `anonymised_at` set) instead of deleting the row; audit values are redacted by a controlled job | Reconciles RULE-07 (keep history) with the DPDP Act | BRD §8, PRD §11, PRD §16 Q7 |
-| D5 | `settings` defaults: family auto-approve **on**, billing party **owner**, tenant ID proof **optional**, SMS invite on import **off** | Placeholders for PRD §16 Q1, Q2, Q3, Q6; changeable per apartment | PRD §16 |
+| D5 | `settings` defaults confirmed: family auto-approve **on**, billing party **owner**, tenant ID proof **optional**, SMS invite on import **off** | Locked defaults for PRD §16 Q1–Q6; changeable per apartment | PRD §16 |
 | D6 | A **guard** role exists alongside security supervisor | RULE-09 and FR-46 mention guards; PRD §8 had no guard column | PRD §8 |
 | D7 | Staff and super admins may log in to the portal with a password; residents use OTP only | PRD §11 mentions hashed passwords but no flow used them | PRD §11 |
-| D8 | Only the super admin creates staff logins until confirmed whether a society admin may also do so | The request was for the super admin to create all profiles | PRD §8 |
+| D8 | Society Admins can create and manage society staff logins within their own apartment (in addition to Super Admin) | Removes operational bottleneck while `memberships` and `roles` guardrails prevent privilege escalation | PRD §8 |
 | D9 | **One schema (`app`) for every apartment**, with `society_id` on apartment tables and row-level security for isolation (chosen 22-11-2026, replacing the schema-per-apartment layout chosen 15-11-2026) | One set of migrations and one `INSERT` per new apartment, while the database still refuses cross-apartment access | This whole document |
 | D10 | The super admin configures modules, roles, permissions and per-person overrides. The apartment's admin may also choose **which modules each role sees** (requested 15-11-2026), but can't change permissions inside a module until confirmed | Keeps one owner of access policy while letting each apartment arrange its staff | PRD §8 |
 | D11 | Modules and permissions are switched on for the whole apartment; every module's tables exist for all apartments whether or not the module is on. Switching a module off hides it but keeps its data | Turning a module back on loses nothing | §4a |
 | D12 | Suggested module lists: accountant (Resident & Flat, Billing, Reports, Communication); supervisor (Resident & Flat, Visitor & Gate, Vendor & Help, Parking, Communication); guard (Resident & Flat, Visitor & Gate, Vendor & Help, Parking); owner and tenant (all resident-facing modules); family (Resident & Flat, Visitor & Gate, Helpdesk, Amenities, Communication) | A starting point; each apartment can change its copy | `db/seed.sql` |
 | D13 | An eighth default staff role, **Facility Manager**, works helpdesk complaints. It sees Resident & Flat, Helpdesk, Vendor & Help, Facility & Utility and Communication by default | No existing role fits the person who assigns and fixes complaints | `db/seed.sql`, docs/modules/maintenance-helpdesk.md |
 | D14 | `audit_logs.action` checks the name format instead of a fixed list, so each module can add actions (`check_in`, `issue`, `assign` …) without changing migration 1 | A fixed list would need every module to rewrite it | migration 1 |
-| D15 | All modules except Resident & Flat are drafts without client requirements. Each module document ends with its own assumptions (VG-, AF-, MH-, VH-, AB-, VP-, CM-, FU-, RA-) | No BRD or PRD exists for these modules yet | docs/modules/ |
+| D15 | All 12 modules now have finalized specifications: screens, user flows, API endpoints, notifications, acceptance criteria, and confirmed decisions | Removes draft placeholders across all module docs | docs/modules/ |
 | D16 | For society-wide things (amenities, notices, vendors, tariffs, categories), a resident's `own_flat` scope means "what is offered to my flat", since residents can never have scope `all` | Keeps the BR-13 guardrail without a separate scope | §4a, `db/seed.sql` |
 | D17 | The notification centre (`notifications`, `notification_preferences`) is created by the Communication migration but used by every module, whether or not Communication is switched on | One place to queue and read every message | migration 8 |
 | D18 | The API sets `TimeZone = 'Asia/Kolkata'` (or the apartment's zone) for every request, because amenity opening hours and "today" figures depend on it | Timestamps are stored with time zone; local times need one fixed zone | migrations 6, 10 |
@@ -437,3 +438,4 @@ At scale, apply monthly partitioning on high-growth tables (`audit_logs`, `visit
 | 1.0 | 15-11-2026 | Product team | First draft: schema-per-apartment layout, platform and apartment tables, provisioning, roles, modules and configurable permissions |
 | 1.1 | 22-11-2026 | Product team | Single-schema layout (D9): one `app` schema, `society_id` and row-level security on apartment tables, composite foreign keys, apartments created by one `INSERT`, one set of migrations in `db/migrations/`; `platform.society_daily_metrics` replaced by `v_platform_daily_metrics`; D19 added |
 | 1.2 | 14-12-2026 | Architecture & Product team | Linked §11 and §13 to [ARCHITECTURE.md](ARCHITECTURE.md) for single-DB scaling to 10M+ users (Read Replicas, monthly partitioning, Redis caching, and lock/bottleneck elimination) |
+| 1.3 | 14-12-2026 | Product & Architecture team | Finalized D5, D8, and D15; added migration 12 (`0012_accounting_ledger_and_saas.sql`) for double-entry bookkeeping and SaaS billing |

@@ -1,9 +1,9 @@
-# Accounting & Finance — Tables and User Flows
+# Accounting & Finance — Product Spec, Double-Entry Ledger & User Flows
 
-**Module code:** `accounting_finance` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0003_accounting_finance.sql](../../db/migrations/0003_accounting_finance.sql)
-**Status:** Draft for client review · 15 November 2026
+**Module code:** `accounting_finance` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0003_accounting_finance.sql](../../db/migrations/0003_accounting_finance.sql), [db/migrations/0012_accounting_ledger_and_saas.sql](../../db/migrations/0012_accounting_ledger_and_saas.sql)
+**Status:** Approved baseline · 14 December 2026
 
-> No requirements document exists yet for this module. This design covers maintenance billing and collection, the part every society needs. Full double-entry bookkeeping (ledgers, balance sheet) is out of scope for this draft. Assumptions are listed in §8.
+> This specification covers **maintenance billing, online/offline collections, expenses, full double-entry bookkeeping (Chart of Accounts, balanced Journal Entries, Trial Balance, Income & Expense, Balance Sheet), bank statement reconciliation, and Tally XML export**.
 
 ---
 
@@ -15,6 +15,7 @@
 - **Payments:** residents pay in the app (UPI, card, netbanking through a payment gateway). The accountant records cash, cheque and bank transfers. Each payment gets a receipt number.
 - **Dues:** what each flat owes, overdue bills, and late fees.
 - **Expenses:** what the society pays out, approved by the society admin.
+- **Double-entry ledger & bank reconciliation:** automated journal postings on bills, receipts, late fees, and approved expenses; Trial Balance, Income & Expense, Balance Sheet, bank UTR matching, and Tally XML export.
 
 ## 2. Who uses it, and where
 
@@ -39,8 +40,11 @@
 | `payments` | Every payment, online or offline | Online needs a gateway order; offline needs the staff member who recorded it; a cheque needs its number; a succeeded payment has a receipt number |
 | `payment_allocations` | Which bills a payment pays | Same flat; only issued bills; never more than the payment or the bill |
 | `expenses` | Society spending | Approval needs an approver, **who can't be the person who entered it** |
-| `v_flat_dues` (view) | Billed, paid, outstanding, oldest due date per flat | — |
-| `v_cycle_collection` (view) | Collection per cycle | — |
+| `ledger_accounts` | Society Chart of Accounts (13 system accounts seeded automatically) | Unique code & name per society; types `asset` / `liability` / `equity` / `income` / `expense` |
+| `journal_entries`, `journal_lines` | Balanced double-entry vouchers | Database refuses posting unless `SUM(debit) = SUM(credit) > 0`; posted entries are immutable (use reversals) |
+| `bank_statements`, `bank_statement_lines` | Uploaded bank statements & UTR matching | A matched line links to one `payment` or `expense` |
+| `v_flat_dues`, `v_cycle_collection` (views) | Dues per flat and collection per cycle | — |
+| `v_trial_balance`, `v_income_expense`, `v_balance_sheet` (views) | Live financial statements from posted journals | — |
 
 **Bill status is calculated, not typed.** When a payment is applied, or a payment fails, bounces or is refunded, a trigger recalculates the bill's `amount_paid` and sets it to issued, partially paid or paid.
 
@@ -90,7 +94,8 @@ stateDiagram-v2
 | Record payment | Flat, amount, method, reference, date → apply to oldest bills first (editable) → receipt |
 | Dues | Every flat with outstanding amount and age; send reminders |
 | Expenses | Add with invoice photo; approval queue for the admin |
-| Reports | Collection by cycle, dues ageing, expenses by category; export |
+| Reports | Collection by cycle, dues ageing, expenses by category, **Trial Balance, Income & Expense, Balance Sheet, Tally XML export** |
+| Ledger & Bank Reconciliation | Chart of Accounts, manual/reversal journal vouchers, upload bank CSV/MT940, auto-match UTRs against payments & expenses |
 | Settings | Prefixes, GSTIN, late fee, grace days, online payments |
 
 ### Mobile app (owner, tenant)
@@ -140,14 +145,37 @@ stateDiagram-v2
 | Payment failed / cheque bounced | Payer, accountant | Push |
 | Expense waiting for approval | Society admin | Push, in-portal |
 
-## 8. Assumptions to confirm
+## 8. Confirmed Decisions
 
-| # | Assumption |
-| --- | --- |
-| AF-1 | Billing is monthly by default; quarterly cycles are possible with the same tables |
-| AF-2 | A flat's dues stay with the flat when the owner changes (FR-40) |
-| AF-3 | When both owner and tenant can see a bill, either can pay it |
-| AF-4 | Payment gateway to be chosen (for example Razorpay or Cashfree); only its order and payment IDs are stored, never card details |
-| AF-5 | Opening balances from the old system are loaded as `opening_balance` bills |
-| AF-6 | Late fee is applied by a nightly job after the grace days, as a change to the open bill |
-| AF-7 | Full accounting (ledgers, bank reconciliation, balance sheet) is a later phase |
+| # | Decision | Implementation |
+| --- | --- | --- |
+| AF-1 | Billing is monthly by default; quarterly/custom cycles supported on the same tables | `billing_cycles` |
+| AF-2 | A flat's dues stay attached to the flat across ownership transfer (`FR-40`) | `bills.flat_id` + `v_flat_dues` |
+| AF-3 | Either owner or tenant may view/pay open bills for their flat when enabled; default billing party is **owner** | `settings.default_billing_party` |
+| AF-4 | Gateway integration via Razorpay/Cashfree HMAC-verified webhooks (server-to-server truth); never store raw card details | [INTEGRATIONS.md §2](../INTEGRATIONS.md#2-payment-gateways-resident-dues--platform-saas-billing) |
+| AF-5 | Migrated opening balances are loaded via `opening_balance` bills and opening `journal_entries` | `bills.kind`, `journal_entries.source_type` |
+| AF-6 | Nightly job applies late fees after `grace_days` and posts balanced `Dr Receivable / Cr Late Fee Income` journals | `finance_settings` + `journal_entries` |
+| AF-7 | **Full double-entry accounting & bank reconciliation included in V1** (`ledger_accounts`, `journal_entries`, `bank_statements`, Tally XML export) | [0012_accounting_ledger_and_saas.sql](../../db/migrations/0012_accounting_ledger_and_saas.sql) |
+| AF-8 | Bulk billing uses `allocate_document_numbers()` to eliminate row-lock contention on `number_sequences` | [0003_accounting_finance.sql](../../db/migrations/0003_accounting_finance.sql) |
+
+## 9. API Endpoints (`/api/v1/societies/:societyId/finance`)
+
+| Method | Path | Purpose | Role |
+| --- | --- | --- | --- |
+| GET/POST/PATCH | `/charges` | Manage charge heads & per-flat-type rates | Accountant, Admin |
+| POST | `/cycles` / `/cycles/:id/generate` / `/cycles/:id/issue` | Create cycle, bulk-generate drafts, issue bills | Accountant, Admin |
+| GET | `/bills` / `/bills/:id` / `/dues` | List bills, flat dues, and ageing | Accountant, Admin, Resident (`own_flat`) |
+| POST | `/payments/orders` / `/payments/webhook` | Create gateway order & verify signed payment webhook | Resident (order), System (webhook) |
+| POST | `/payments/offline` / `/payments/:id/refund` | Record cash/cheque/NEFT or mark bounced/refunded | Accountant, Admin |
+| GET/POST/PATCH | `/expenses` / `/expenses/:id/approve` | Record and approve society expenses (no self-approval) | Accountant, Admin |
+| GET/POST | `/ledger/accounts` / `/ledger/journals` / `/ledger/journals/:id/post` | Chart of Accounts & balanced journal posting | Accountant, Admin |
+| GET | `/ledger/reports/trial-balance` \| `income-expense` \| `balance-sheet` \| `tally-xml` | Financial statements & Tally export | Accountant, Admin |
+| POST/GET | `/reconciliation/statements` / `/reconciliation/auto-match` | Upload bank statement & auto-match UTRs | Accountant, Admin |
+
+## 10. Acceptance Criteria
+
+- [ ] Generating 5,000 cycle bills allocates `INV/...` numbers in a single batch (`allocate_document_numbers`) without lock timeouts.
+- [ ] Payment webhooks are strictly idempotent; duplicate webhooks never double-credit a bill or post duplicate journals.
+- [ ] Every issued bill, succeeded payment, refund, and approved expense posts a balanced `journal_entries` record (`SUM(debit) = SUM(credit)`).
+- [ ] Unbalanced or post-dated line edits on `posted` journals are rejected at the database level.
+- [ ] Bank statement auto-match reconciles ≥ 85% of exact UTR/amount rows automatically.

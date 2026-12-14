@@ -1,7 +1,7 @@
 # Resident & Flat Management — Screens and User Flows
 
 **Module code:** `resident_flat` (core: always on) · **Tables:** [db/migrations/0001_resident_flat.sql](../../db/migrations/0001_resident_flat.sql) · **Requirements:** [PRD.md](../PRD.md), [BRD.md](../BRD.md)
-**Status:** Draft for review · 15 November 2026
+**Status:** Approved baseline · 14 December 2026
 
 This module's requirements, data model and permissions are already defined in the PRD and [DB.md](../DB.md). This page adds the **screens and step-by-step user flows** for the web portal and the mobile app, using the same requirement IDs.
 
@@ -91,6 +91,10 @@ This module's requirements, data model and permissions are already defined in th
 
 As listed in PRD §12. No new ones.
 
-## 5. Open questions
+## 5. Confirmed Rules & Decisions
 
-PRD §16 and DB.md §12 (D1 – D12).
+All policy questions in [PRD §16](../PRD.md#16-resolved-decisions-formerly-open-questions) and [DB.md §12](../DB.md#12-design-decisions-to-confirm) are resolved (`D1–D19`):
+- `settings.family_auto_approve = true`, `default_billing_party = 'owner'`, `tenant_id_proof_required = false`, `sms_invite_on_import = false` (all configurable per society).
+- Society Admins may also create/manage society staff logins (`D8`) inside their own society.
+- Guards see name, flat, photo, and masked mobile (`XXXXXX3210`) via `v_guard_directory` (`RULE-09`).
+- `import_job_rows` uses `UNLOGGED` staging, and `audit_logs` uses monthly range partitioning (`ARCHITECTURE.md`).

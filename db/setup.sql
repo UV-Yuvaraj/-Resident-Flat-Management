@@ -27,5 +27,6 @@
 \ir migrations/0009_facility_utility.sql
 \ir migrations/0010_reports_analytics.sql
 \ir migrations/0011_scale_and_analytics.sql
+\ir migrations/0012_accounting_ledger_and_saas.sql
 
 \ir seed.sql

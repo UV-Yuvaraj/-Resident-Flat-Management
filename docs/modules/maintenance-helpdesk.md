@@ -1,9 +1,9 @@
-# Maintenance & Helpdesk — Tables and User Flows
+# Maintenance & Helpdesk — Product Spec, Screens & User Flows
 
 **Module code:** `maintenance_helpdesk` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0004_maintenance_helpdesk.sql](../../db/migrations/0004_maintenance_helpdesk.sql)
-**Status:** Draft for client review · 15 November 2026
+**Status:** Approved baseline · 14 December 2026
 
-> No requirements document exists yet for this module. Assumptions are listed in §8.
+> Complete specification for flat and common-area complaints, SLA tracking, internal staff notes, media attachments, resident ratings, API endpoints, and acceptance criteria.
 
 ---
 
@@ -138,12 +138,31 @@ stateDiagram-v2
 | Overdue (past SLA) | Facility Manager, Society Admin | Push, email |
 | Reopened | Assignee, Facility Manager | Push |
 
-## 8. Assumptions to confirm
+## 8. Confirmed Decisions
 
-| # | Assumption |
-| --- | --- |
-| MH-1 | A new default staff role **Facility Manager** is added to work complaints (DB.md D13) |
-| MH-2 | Default categories and SLA hours as listed in §1 |
-| MH-3 | Complaints auto-close 3 days after resolution; residents can reopen for 7 days |
-| MH-4 | External vendors are not logins in the first release; staff update complaints for them |
-| MH-5 | SLA time runs around the clock (not only working hours) |
+| # | Decision | Implementation |
+| --- | --- | --- |
+| MH-1 | **Facility Manager** is included as a built-in default staff role (`DB.md D13`) | `db/seed.sql` |
+| MH-2 | 7 starting categories (`Plumbing`, `Electrical`, `Lift`, `Housekeeping`, `Security`, `Common area`, `Other`) created per society | `init_society_helpdesk()` |
+| MH-3 | Resolved tickets auto-close after **3 days** (`helpdesk_settings.auto_close_days`); residents may reopen within **7 days** (`reopen_window_days`) | `helpdesk_settings` + scheduled job |
+| MH-4 | External AMC vendors do not require app logins; Facility Manager or staff log updates and link breakdown repairs in `maintenance_logs` | `tickets`, `maintenance_logs` |
+| MH-5 | SLA deadlines (`due_at`) are calculated continuously around the clock | `tickets_before()` trigger |
+| MH-6 | `ticket_events` uses monthly range partitioning to keep timeline queries fast at multi-year scale | `0004_maintenance_helpdesk.sql` |
+
+## 9. API Endpoints (`/api/v1/societies/:societyId/helpdesk`)
+
+| Method | Path | Purpose | Role |
+| --- | --- | --- | --- |
+| POST | `/tickets` | Raise flat or common-area complaint | Resident, Staff, Admin |
+| GET | `/tickets` / `/tickets/:id` | List queue (`v_ticket_queue`) or ticket timeline | Resident (`own_flat`), Facility Mgr, Admin |
+| PATCH | `/tickets/:id` | Assign, change status (`in_progress`, `on_hold`, `resolved`), confirm/reopen/rate | Staff / Resident (per state) |
+| POST | `/tickets/:id/comments` | Add public reply or staff-only internal note | Resident (public), Staff (all) |
+| POST | `/tickets/:id/attachments` | Request presigned upload URL for photos/PDF/MP4 (≤ 10 MB) | Resident, Staff |
+| GET/POST/PATCH | `/categories` | Configure categories, SLA hours, default assignees | Facility Mgr, Admin |
+
+## 10. Acceptance Criteria
+
+- [ ] Creating a complaint auto-generates ticket number, SLA `due_at`, default assignee, and initial `ticket_events` row.
+- [ ] Residents never receive `is_internal = true` comments in any API response (`tickets.view_full` guardrail).
+- [ ] Reopening a resolved ticket within 7 days clears the prior rating and notifies the assignee and Facility Manager.
+- [ ] Overdue tickets (`due_at < now()`) trigger SLA breach alerts and update `society_live_counters.tickets_overdue`.

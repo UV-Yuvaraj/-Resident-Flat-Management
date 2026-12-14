@@ -1,32 +1,29 @@
-# Amenities & Facility Booking — Database Design
+# Amenities & Facility Booking — Product Spec, Screens & User Flows
 
 **Module code:** `amenities_booking` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0006_amenities_booking.sql](../../db/migrations/0006_amenities_booking.sql)
-**Status:** Draft for client review · 15 November 2026 · Screens and user flows to follow
+**Status:** Approved baseline · 14 December 2026
 
-> No requirements document exists yet for this module. Assumptions are listed in §5.
+> Complete specification for clubhouse, party hall, gym, pool, courts, and guest room bookings, capacity locking, closures, fee billing, screens, API endpoints, and acceptance criteria.
 
-## 1. What it covers
+---
 
-Residents book the clubhouse, party hall, gym, pool, courts and guest rooms, in time slots or for whole days. Each amenity has its own capacity, timings, fee, deposit and rules. Some bookings need the facility manager's approval. A fee can be billed through Accounting & Finance.
+## 1. What It Covers
+
+Residents book society amenities in **time slots** (gym, badminton court, pool) or **whole days** (party hall, guest suite). Each amenity defines capacity, opening/closing hours, advance booking window, monthly limit per flat, fee, refundable deposit, rules, and optional staff approval. Fees bill automatically through Accounting & Finance.
+
+---
 
 ## 2. Tables
 
-| Table | Purpose | Rules the database enforces |
+| Table | Purpose | Rules enforced by the database |
 | --- | --- | --- |
-| `amenities` | Each bookable place | Capacity 1 = one booking at a time (party hall); more = shared (gym); slot bookings need a slot length; closing time after opening |
-| `amenity_closures` | Closed for maintenance or an event | End after start; reason required |
-| `amenity_bookings` | One booking | Number `BKG/2026-27/00001` given automatically; status *pending* if the amenity needs approval; rejection needs a reason; optional `bill_id` for the fee |
+| `amenities` | Bookable facilities | Capacity `1` = exclusive (party hall); `> 1` = shared slots (gym); slot unit requires `slot_minutes`; close time after open time |
+| `amenity_closures` | Maintenance or event blackouts | `ends_at > starts_at`; reason required |
+| `amenity_bookings` | Resident reservations | Auto-generated `BKG/2026-27/00001` number; atomic trigger checks active status, hours, advance window, closures, concurrent capacity (row-locking `amenities`), and flat monthly cap; optional `bill_id` |
 
-**One trigger checks every new or moved booking:**
-- the amenity is active and open at that time (slot bookings);
-- the start is within the advance-booking window;
-- the time doesn't overlap a closure;
-- **capacity isn't exceeded at any moment of the booking**;
-- the flat hasn't used up its monthly limit.
+---
 
-The amenity row is locked while this runs, so two residents can't both take the last place at the same moment.
-
-## 3. Permissions (defaults)
+## 3. Permissions (Defaults)
 
 | Action | Admin | Facility Mgr | Owner / Tenant / Family |
 | --- | --- | --- | --- |
@@ -38,18 +35,72 @@ The amenity row is locked while this runs, so two residents can't both take the 
 | Approve / reject, mark completed or no-show | ✓ | ✓ | — |
 | Export usage | ✓ | ✓ | — |
 
-## 4. Key flows
+---
 
-1. **Resident books the party hall (mobile):** they pick a date and see the free times. On confirm, the trigger checks the rules; if the hall needs approval the booking waits as *pending*.
-2. **Facility manager approves (web or mobile):** the resident is notified. If there is a fee, an ad hoc bill is created and linked through `bill_id`.
-3. **Gym slot (mobile):** a 60-minute slot is booked while places remain. When it's full, the app shows "only 0 places left".
-4. **Maintenance (web):** closing the pool for a day stops new bookings in that window. Existing bookings are listed so they can be cancelled with a message.
+## 4. Screens
 
-## 5. Assumptions to confirm
-
-| # | Assumption |
+### Mobile App (Residents)
+| Screen | What it does |
 | --- | --- |
-| AB-1 | Times are checked in the apartment's time zone; the API sets `TimeZone = 'Asia/Kolkata'` for every request (DB.md D18) |
-| AB-2 | Booking fees are billed as ad hoc bills; deposits are recorded but refunds are handled in Accounting |
-| AB-3 | Family members can book; the app may limit high-fee amenities to owners and tenants |
-| AB-4 | Cancelling is free until the start time; cancellation charges are a later phase |
+| Amenities Catalog | Cards showing capacity, timings, fee/deposit, rules, and "Book now" |
+| Availability & Slot Picker | Date picker → live remaining capacity per slot/day; blocks maintenance closures |
+| Booking Confirmation | Guest count, fee & deposit summary, accept rules → submit (`Idempotency-Key`) |
+| My Bookings | Upcoming/past bookings, approval status, linked bill/payment button, Cancel |
+
+### Web Portal & Mobile (Facility Manager, Admin)
+| Screen | What it does |
+| --- | --- |
+| Amenity Setup | Create/edit capacity, slot duration, open/close times, advance days, monthly limit, fee & deposit |
+| Approval Queue & Calendar | Day/week grid view, approve/reject pending hall bookings (reason required on reject), mark completed/no-show |
+| Closures & Usage Reports | Schedule maintenance closures (lists impacted existing bookings) and export monthly utilization |
+
+---
+
+## 5. Step-by-Step User Flows
+
+1. **Shared slot booking (gym/court):** Resident selects 7:00–8:00 AM slot. Trigger locks `amenities` row, confirms remaining capacity > 0 and monthly flat cap not reached, sets `status = 'confirmed'`, and creates an ad-hoc `bills` row if `fee > 0`.
+2. **Exclusive facility with approval (party hall):** Resident books Saturday full day. Status starts as `pending`. Facility Manager approves → resident gets push + ad-hoc bill (`bill_id`).
+3. **Maintenance closure:** Facility Manager blocks pool for cleaning. New bookings are refused; existing bookings appear for staff notification/cancellation.
+
+---
+
+## 6. Notifications
+
+| Event | Recipient | Channel |
+| --- | --- | --- |
+| Booking confirmed or pending | Booking resident | Push, In-app |
+| Booking approved / rejected (with reason) | Booking resident | Push, In-app |
+| New booking awaiting approval | Facility Manager | Push, In-portal |
+| Amenity closed / booking cancelled by staff | Affected residents | Push, SMS |
+
+---
+
+## 7. Confirmed Decisions
+
+| # | Decision | Implementation |
+| --- | --- | --- |
+| AB-1 | All opening hours & daily limits evaluate in the society's timezone (`Asia/Kolkata` by default, `DB.md D18`) | API transaction `SET LOCAL TimeZone` |
+| AB-2 | Booking fees create ad-hoc `bills` (`bill_id`); refundable deposits track via Accounting liability account (`2010 Security Deposits Payable`) | `amenity_bookings.bill_id` + `journal_entries` |
+| AB-3 | Family members can book free/low-fee slots; societies can restrict paid/exclusive halls to owners & tenants via config | `society_modules.config` |
+| AB-4 | Free cancellation allowed until `starts_at`; cancellation fee policies configurable in `society_modules.config` | `amenity_bookings` cancel API |
+
+---
+
+## 8. API Endpoints (`/api/v1/societies/:societyId/amenities`)
+
+| Method | Path | Purpose | Role |
+| --- | --- | --- | --- |
+| GET/POST/PATCH | `/` | List, create, or configure amenities | Resident (read), Facility Mgr, Admin |
+| GET | `/:id/availability?date=YYYY-MM-DD` | Get available slots/capacity excluding closures | Resident, Staff |
+| POST/DELETE | `/:id/closures` | Schedule or remove maintenance closures | Facility Mgr, Admin |
+| GET/POST | `/bookings` | List or create booking (`Idempotency-Key` supported) | Resident (`own_flat`), Facility Mgr, Admin |
+| POST | `/bookings/:id/decide` \| `/cancel` | Approve/reject or cancel booking | Facility Mgr / Resident (`own_flat`) |
+
+---
+
+## 9. Acceptance Criteria
+
+- [ ] Two concurrent residents booking the final slot cannot exceed `amenities.capacity`.
+- [ ] Bookings overlapping `amenity_closures` or outside `open_time..close_time` are rejected by DB trigger.
+- [ ] Exceeding `max_bookings_per_month` per flat is refused.
+- [ ] Paid bookings generate a linked ad-hoc bill (`bills`) and post balanced accounting entries.

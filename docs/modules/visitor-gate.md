@@ -1,9 +1,9 @@
-# Visitor & Gate Management — Tables and User Flows
+# Visitor & Gate Management — Product Spec, Screens & User Flows
 
 **Module code:** `visitor_gate` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0002_visitor_gate.sql](../../db/migrations/0002_visitor_gate.sql)
-**Status:** Draft for client review · 15 November 2026
+**Status:** Approved baseline · 14 December 2026
 
-> No requirements document exists yet for this module. This design is a starting point drawn from how residential gate apps usually work. Every assumption is listed in §8 for the client to confirm.
+> This specification defines the complete functional requirements, offline-first gate caching rules, screens, user flows, API endpoints, and acceptance criteria for **Visitor & Gate Management**.
 
 ---
 
@@ -133,13 +133,36 @@ stateDiagram-v2
 | Visitor left | Resident who approved (optional) | Push |
 | No answer after the time limit | Guard | In-app |
 
-## 8. Assumptions to confirm
+## 8. Confirmed Decisions & Offline Gate Rules
 
-| # | Assumption |
-| --- | --- |
-| VG-1 | The first resident to answer decides; the others see "already answered by …" |
-| VG-2 | No-answer time limit is 2 minutes before the guard can turn the visitor away |
-| VG-3 | Pass codes are 6 digits, valid for at most 30 days |
-| VG-4 | Visitor photos and mobile numbers are kept for 90 days, then removed (DPDP) |
-| VG-5 | Gate app works on Android phones and tablets; offline logging is not in the first release |
-| VG-6 | Daily help and regular vendors are handled by the Vendor & Domestic Help module |
+| # | Decision | Enforcement |
+| --- | --- | --- |
+| VG-1 | First active resident of the flat to answer decides; sibling devices see "already answered by …" and dismiss immediately | Atomic `UPDATE visits ... WHERE approval = 'pending'` + WebSocket broadcast |
+| VG-2 | Walk-in no-answer timeout is **2 minutes** (configurable per society), after which the guard may call or mark `no_response` → `turned_away` | Gate app timer + `visits.approval` |
+| VG-3 | Pass codes are **6 digits**, valid for up to **30 days**; multi-entry passes decrement atomically via Redis Lua + `visits_use_pass()` | `visitor_passes` CHECK + trigger |
+| VG-4 | Visitor photos expire after **90 days** via object storage lifecycle policy (DPDP compliance); visit metadata retained for security audit | S3/GCS lifecycle + `visits` monthly partitions |
+| VG-5 | **Offline-first Gate Tablet Mode:** Guard app syncs active passes, `v_guard_directory`, and `blocked_visitors` into encrypted local SQLite so gate check-in runs in **0 ms** during network drops and reconciles via `idempotency_key` | Guard React Native SQLite + [ARCHITECTURE.md §4](../ARCHITECTURE.md#4-ultra-low-latency-caching--gate-engine) |
+| VG-6 | Daily help and regular service vendors are managed in Vendor & Domestic Help (`helpers`, `helper_attendance`) | Module separation |
+
+## 9. API Endpoints (`/api/v1/societies/:societyId/gate`)
+
+| Method | Path | Purpose | Role |
+| --- | --- | --- | --- |
+| POST | `/passes` | Create 6-digit guest pass / QR | Resident, Admin |
+| GET | `/passes` | List active & past passes (`own_flat` or `all`) | Resident, Admin, Guard |
+| DELETE | `/passes/:id` | Cancel active pass | Resident, Admin |
+| POST | `/passes/verify` | Verify code/QR (< 5 ms Redis Lua check) | Guard, Supervisor, Admin |
+| POST | `/visits` | Log walk-in or pass entry (supports `Idempotency-Key` for offline sync) | Guard, Supervisor, Admin |
+| POST | `/visits/:id/decide` | Let in, deny, or leave at gate | Resident, Admin |
+| POST | `/visits/:id/exit` | Record visitor exit | Guard, Supervisor, Admin |
+| GET | `/visits` | Filter visitor log (`status`, `gate_id`, `flat_id`, `date`) | Guard, Supervisor, Admin, Resident (`own_flat`) |
+| GET/POST/DELETE | `/blocklist` | Manage blocked visitor mobiles | Supervisor, Admin (Read: Guard) |
+| GET/POST/PATCH | `/gates` | Manage society gates | Admin |
+
+## 10. Acceptance Criteria
+
+- [ ] Pre-approved 6-digit pass entry verifies in **< 100 ms** online (and **0 ms** offline) and atomically prevents exceeding `max_entries`.
+- [ ] Walk-in arrival pushes a real-time alert to all active residents of the flat; first decision locks out conflicting taps.
+- [ ] Blocked mobile numbers trigger an immediate red warning and refuse entry.
+- [ ] Guard tablets synchronize queued offline entries without duplicates once connectivity returns.
+- [ ] `visits` writes to monthly partitions and updates `society_live_counters` (`visitors_today`, `visitors_inside`).

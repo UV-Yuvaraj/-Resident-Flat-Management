@@ -260,6 +260,8 @@ The database schema upgrades are implemented across [db/migrations/](../db/migra
 3. **`outbox_events`** ([0011](../db/migrations/0011_scale_and_analytics.sql)): partitioned transactional outbox for reliable async notifications, cache invalidation, and counter updates.
 4. **`hourly_metrics` & `mv_platform_daily_metrics`** ([0011](../db/migrations/0011_scale_and_analytics.sql)): intraday trend rollups (`snapshot_hourly_metrics()`) and concurrent-refreshable Super Admin materialized view.
 5. **Lock & WAL optimizations**: `allocate_document_numbers()` batch allocator in [0003](../db/migrations/0003_accounting_finance.sql) and `UNLOGGED` staging for `import_job_rows` in [0001](../db/migrations/0001_resident_flat.sql).
+6. **Double-entry accounting & SaaS billing** ([0012](../db/migrations/0012_accounting_ledger_and_saas.sql)): `ledger_accounts`, balanced `journal_entries` + `journal_lines`, `bank_statements` / `bank_statement_lines`, plus `society_subscriptions`, `platform_invoices`, and `platform_payments`.
+7. **Automated DB verification suite**: [db/tests/verify_all.sql](../db/tests/verify_all.sql) validates RLS isolation, partitioned inserts, batch sequence allocation, and double-entry balance enforcement.
 
 ---
 

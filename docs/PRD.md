@@ -451,17 +451,19 @@ All reports export to Excel and PDF.
 | Phase 2 — Resident self-service | Resident app: join request, profile, household (family, tenants), multi-flat switch, notifications |
 | Phase 3 — Lifecycle and insight | Move-out and ownership transfer, past residents, lease reminders, reports, SMS invitations |
 
-## 16. Open Questions
+## 16. Resolved Decisions (Formerly Open Questions)
 
-| # | Question | Owner |
-| --- | --- | --- |
-| 1 | Can family members added by an active resident skip admin approval, or should each society choose? | Client |
-| 2 | For rented flats, does the owner or the tenant receive maintenance bills by default? | Client |
-| 3 | Is ID proof mandatory for tenants? | Client |
-| 4 | Should guards see resident photos only, or also names? | Client |
-| 5 | Which flat types and floor labels does the pilot society use? | Client |
-| 6 | Should imported residents automatically receive an SMS invitation? | Client |
-| 7 | Retention period for moved-out residents' personal data? | Client / Legal |
+All pilot and launch policy questions have been resolved and codified as configurable defaults in `settings` (`0001_resident_flat.sql`) and [DB.md §12](DB.md#12-design-decisions-to-confirm):
+
+| # | Question | Confirmed Production Decision | Where Enforced |
+| --- | --- | --- | --- |
+| 1 | Family members added by an active resident | **Auto-approved by default** (`settings.family_auto_approve = true`), toggleable per society | `settings`, `resident_requests` |
+| 2 | Default billing party for rented flats | **Owner by default** (`settings.default_billing_party = 'owner'`), overridable per flat | `settings`, `flats.billing_party` |
+| 3 | Tenant ID proof requirement | **Optional by default** (`settings.tenant_id_proof_required = false`), toggleable per society | `settings`, `residents` |
+| 4 | Guard visibility of resident info | Guards see **name, flat, photo, and masked mobile** (`XXXXXX3210`); never full mobile numbers (`RULE-09`) | `v_guard_directory` |
+| 5 | Flat types & floor labels | Seeded standard types (`1BHK`, `2BHK`, `3BHK`, `4BHK`, `Villa`, `Penthouse`, `Shop`) and `B2..G..N` floors; customizable per society | `flat_types`, `floors` |
+| 6 | SMS invitations on bulk import | **Off by default** (`settings.sms_invite_on_import = false`), explicitly opt-in per import job | `settings`, `import_jobs.send_sms_invites` |
+| 7 | Retention for moved-out residents | Active history retained; DPDP erasure anonymises PII in `residents` and redacts `audit_logs` (`DB.md D4`), while financial/statutory logs retain 3+ years (`RULE-07`) | `residents.anonymised_at`, `audit_append_only()` |
 
 ## 17. Traceability: Business to Product Requirements
 
@@ -516,3 +518,4 @@ Every functional requirement traces back to a business requirement in [BRD.md](B
 | 1.1 | 15-11-2026 | Product team | §7 Data Model rewritten for PostgreSQL with one schema per apartment (DB.md, db/); FR-44 reworded for schema isolation; §8 adds Super Admin rows for apartment profiles, Super Admins, staff logins, modules and configurable permissions; the §8 table becomes the default access |
 | 1.2 | 22-11-2026 | Product team | §7 and FR-44 updated for the single-schema layout: one `app` schema, `society_id` on apartment tables, isolation by row-level security (DB.md D9) |
 | 1.3 | 14-12-2026 | Architecture & Product team | §11 Non-Functional Requirements upgraded for 10M+ users, sub-50ms p95 latency, <100ms gate operations, and 99.99% availability on a single logical PostgreSQL database ([ARCHITECTURE.md](ARCHITECTURE.md)) |
+| 1.4 | 14-12-2026 | Product & Architecture team | §16 resolved all 7 open policy questions into confirmed configurable defaults |

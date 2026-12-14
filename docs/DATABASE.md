@@ -42,11 +42,11 @@ Modules 1 and 2 are the **platform layer**: always on, used by every apartment, 
 
 | # | Module | Code | Kind | Migration | Tables | Views | Permissions | Design |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Platform & Super Admin | — | Platform, always on | 0 | 7 | — | — (super admins may do everything) | [DB.md §4](DB.md#4-what-the-super-admin-creates) |
+| 1 | Platform & Super Admin | — | Platform, always on | 0, 12 | 10 | — | — (super admins may do everything) | [DB.md §4](DB.md#4-what-the-super-admin-creates) |
 | 2 | Access Control | — | Platform, always on | 0 | 10 | 5 | — (configured by the super admin) | [DB.md §4a](DB.md#4a-modules-and-access-control) |
 | 3 | Resident & Flat Management | `resident_flat` | Business, core (can't be switched off) | 1 | 12 | 3 | 22 | [resident-flat.md](modules/resident-flat.md) |
 | 4 | Visitor & Gate Management | `visitor_gate` | Business | 2 | 4 | 1 | 15 | [visitor-gate.md](modules/visitor-gate.md) |
-| 5 | Accounting & Finance | `accounting_finance` | Business | 3 | 10 | 2 | 19 | [accounting-finance.md](modules/accounting-finance.md) |
+| 5 | Accounting & Finance | `accounting_finance` | Business | 3, 12 | 15 | 5 | 25 | [accounting-finance.md](modules/accounting-finance.md) |
 | 6 | Maintenance & Helpdesk | `maintenance_helpdesk` | Business | 4 | 6 | 1 | 13 | [maintenance-helpdesk.md](modules/maintenance-helpdesk.md) |
 | 7 | Vendor & Domestic Help | `vendor_help` | Business | 5 | 6 | 1 | 16 | [vendor-help.md](modules/vendor-help.md) |
 | 8 | Amenities & Facility Booking | `amenities_booking` | Business | 6 | 3 | — | 10 | [amenities-booking.md](modules/amenities-booking.md) |
@@ -54,9 +54,9 @@ Modules 1 and 2 are the **platform layer**: always on, used by every apartment, 
 | 10 | Communication | `communication` | Business | 8 | 9 | 1 | 12 | [communication.md](modules/communication.md) |
 | 11 | Facility & Utility | `facility_utility` | Business | 9 | 6 | 2 | 16 | [facility-utility.md](modules/facility-utility.md) |
 | 12 | Reports & Analytics | `reports_analytics` | Business | 10, 11 | 6 | 3 (+1 MV) | 6 | [reports-analytics.md](modules/reports-analytics.md) |
-| | **Total** | | | **12 files** | **84** | **20 (+1 MV)** | **145** | |
+| | **Total** | | | **13 files** | **92** | **23 (+1 MV)** | **151** | |
 
-17 tables belong to the platform layer and 67 are apartment tables. Every business module needs Resident & Flat; the super admin can switch the other nine on or off per apartment.
+20 tables belong to the platform layer and 72 are apartment tables. Every business module needs Resident & Flat; the super admin can switch the other nine on or off per apartment.
 
 ## 2. Layout and conventions
 
@@ -138,7 +138,10 @@ erDiagram
 | `users` | One login and profile per person: super admins, staff and residents | `full_name`, `mobile`, `email`, `photo_url`, `password_hash`, `is_super_admin`, `status`, `last_login_at` | Mobile is 10 digits and unique; email unique when present; status active / disabled |
 | `otp_challenges` | OTP codes for login and mobile change (PRD §11) | `mobile`, `purpose`, `user_id`, `code_hash`, `attempts`, `expires_at`, `consumed_at` | Only the hash is stored; at most 3 attempts; expiry after creation |
 | `user_devices` | Push notification tokens | `user_id`, `platform` (android / ios / web), `fcm_token`, `last_seen_at` | Token unique |
-| `plans` | Subscription plans | `code`, `name`, `max_flats` (NULL = unlimited), `is_active` | Code unique |
+| `plans` | Subscription plans | `code`, `name`, `max_flats`, `monthly_price`, `annual_price`, `per_flat_price`, `trial_days`, `included_modules`, `is_active` | Code unique |
+| `society_subscriptions` | Active SaaS subscriptions per apartment | `society_id`, `plan_id`, `billing_cycle`, `status`, `trial_ends_at`, `current_period_start`, `current_period_end` | One live subscription per apartment |
+| `platform_invoices` | Platform GST invoices to apartments | `invoice_number`, `society_id`, `subscription_id`, `subtotal`, `tax_amount`, `total_amount`, `status` | Total = subtotal + tax |
+| `platform_payments` | SaaS invoice payments | `platform_invoice_id`, `amount`, `gateway`, `gateway_order_id`, `gateway_payment_id`, `status` | Unique gateway IDs |
 | `societies` | Apartment profile; inserting a row creates the apartment | `code` (e.g. `green-park`), `name`, `registration_number`, address, `pincode`, contact name / mobile / email, `logo_url`, `plan_id`, `plan_valid_until`, `status` | Code format and uniqueness; status active / suspended / closed |
 | `platform_audit_logs` | Platform changes: apartments, logins, roles, super admins, modules, permissions | `society_id`, `entity`, `entity_id`, `action`, `actor_user_id`, `old_value`, `new_value`, `ip_address`, `user_agent` | Append-only (updates and deletes refused); fixed list of actions |
 | `schema_migrations` | Which migrations have run | `version`, `name`, `applied_at` | A migration can't run twice; owner only |
@@ -260,9 +263,9 @@ erDiagram
 
 ## 8. Module 5 — Accounting & Finance
 
-**Code:** `accounting_finance` · **Migration:** [0003_accounting_finance.sql](../db/migrations/0003_accounting_finance.sql) · **Design:** [accounting-finance.md](modules/accounting-finance.md)
+**Code:** `accounting_finance` · **Migrations:** [0003_accounting_finance.sql](../db/migrations/0003_accounting_finance.sql), [0012_accounting_ledger_and_saas.sql](../db/migrations/0012_accounting_ledger_and_saas.sql) · **Design:** [accounting-finance.md](modules/accounting-finance.md)
 
-Maintenance billing per flat, online and offline payments, receipts, dues and society expenses. Also provides the shared document numbering used by Helpdesk and Amenities.
+Maintenance billing per flat, online and offline payments, receipts, dues, society expenses, full double-entry bookkeeping (`ledger_accounts`, `journal_entries`, `journal_lines`), and bank statement reconciliation (`bank_statements`, `bank_statement_lines`). Also provides the shared document numbering used by Helpdesk and Amenities.
 
 ```mermaid
 erDiagram
@@ -292,9 +295,14 @@ erDiagram
 | `payments` | Online and offline payments | `receipt_number`, `flat_id`, `paid_by_resident_id`, `amount`, `channel`, `method`, `reference`, gateway ids, `status`, `paid_at`, `recorded_by` | Receipt and gateway ids unique per apartment; online needs a gateway order; cheques need a reference; succeeded needs a receipt |
 | `payment_allocations` | How a payment is applied to bills | (`payment_id`, `bill_id`), `amount` | Same flat; only issued bills; never more than the payment or the bill |
 | `expenses` | Money paid out by the society | `category`, `vendor_name`, `amount`, `expense_date`, `payment_method`, `attachment_url`, `status`, `approved_by` | No self-approval; rejection needs a reason |
+| `ledger_accounts` | Society Chart of Accounts (13 system accounts seeded) | `code`, `name`, `account_type`, `parent_account_id`, `opening_balance`, `is_system` | Unique code and name per apartment |
+| `journal_entries` | Double-entry accounting vouchers | `voucher_number`, `entry_date`, `source_type`, `source_id`, `narration`, `status`, `posted_at` | Must be balanced (`SUM(debit) = SUM(credit) > 0`) to post |
+| `journal_lines` | Debit/credit legs of a journal entry | `journal_entry_id`, `account_id`, `debit`, `credit`, `line_memo` | Exactly one of debit or credit > 0; immutable once posted |
+| `bank_statements` | Uploaded bank statements for reconciliation | `account_id`, `period_start`, `period_end`, `opening_balance`, `closing_balance`, `status` | Period end >= start |
+| `bank_statement_lines` | Statement rows matched to payments/expenses | `statement_id`, `txn_date`, `utr_reference`, `amount`, `direction`, `match_status`, `matched_payment_id`, `matched_expense_id` | Matched line points to one payment or expense |
 
-**Views:** `v_flat_dues` (what each flat owes), `v_cycle_collection` (collection per cycle).
-**Functions:** `next_document_number(society, kind, prefix, date)` → e.g. `INV/2026-27/00042`.
+**Views:** `v_flat_dues`, `v_cycle_collection`, `v_trial_balance`, `v_income_expense`, `v_balance_sheet`.
+**Functions:** `next_document_number()`, `allocate_document_numbers()` (batched block allocation), `init_society_ledger()`.
 
 ## 9. Module 6 — Maintenance & Helpdesk
 
@@ -570,7 +578,7 @@ Because modules can be switched off per apartment (D11), a module's tables exist
 
 ## 18. Growth and maintenance
 
-- **Setting up:** `psql -d smartgate -v ON_ERROR_STOP=1 -f db/setup.sql` runs migrations 0 – 11 and the seed data ([DB.md §13](DB.md#13-setting-up-a-database)).
+- **Setting up:** `psql -d smartgate -v ON_ERROR_STOP=1 -f db/setup.sql` runs migrations 0 – 12 and the seed data ([DB.md §13](DB.md#13-setting-up-a-database)); verify with `psql -d smartgate -v ON_ERROR_STOP=1 -f db/tests/verify_all.sql`.
 - **Adding a module or table:** follow the checklist in [DB.md §10](DB.md#10-changing-the-schema): new numbered migration, `society_id`, composite foreign keys, `enable_society_isolation`, `security_invoker` views, `check_society_isolation()`. Then add it to this document, to `modules` and `permissions` in the seed (for a switchable module), and to a module document in [modules/](modules/).
 - **Fastest-growing tables** (all apartments together): `audit_logs`, `visits`, `vehicle_movements`, `notifications`, `helper_attendance`, `ticket_events`, `meter_readings`. Use **PostgreSQL declarative monthly range partitioning** from launch; `audit_logs` must be kept at least 3 years.
 - **High-concurrency scaling (one single database):** Route reads, `v_platform_daily_metrics`, and `report_runs` to **PostgreSQL Read Replicas**; replace live 16-query `v_dashboard_today` scans with incremental `society_live_counters` + **Redis caching**; batch `next_document_number()` sequence allocation and high-volume notification/log inserts (see [ARCHITECTURE.md](ARCHITECTURE.md)).
