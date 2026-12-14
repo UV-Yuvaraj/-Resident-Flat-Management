@@ -199,7 +199,7 @@ Instead of running `snapshot_daily_metrics()` once at 23:30 across every society
 
 ## 6. Software Architecture & Engineering Patterns
 
-Organize the backend as a **Modular Monolith** (clean boundaries per module, deployable as one unit on Day 1 and split selectively later—such as isolating the high-throughput Gate/WebSocket service):
+Organize the backend as a **NestJS Modular Monolith** running on **`@nestjs/platform-fastify` (`FastifyAdapter`)** with **`pg` / Kysely** (no heavy ORM on hot paths, keeping full control over `set_config('app.society_id', $1, true)` and PgBouncer transaction pooling), deployable as one unit on Day 1 and split selectively later—such as isolating the high-throughput Gate/WebSocket service:
 
 ```text
 src/
@@ -239,6 +239,7 @@ src/
 3. **Idempotency Keys:** Required on all payment webhooks, amenity bookings, bulk `import_jobs`, and offline guard sync events.
 4. **Per-Society Rate Limiting (Noisy-Neighbor Guard):** Token-bucket limits at the API Gateway keyed by `(ip)`, `(user_id)`, and `(society_id)` for OTP requests, bulk imports, and heavy report generation.
 5. **Ports & Adapters for External Pipes:** Business modules only call the 5 external pipe interfaces (`PaymentGatewayPort`, `SmsGatewayPort`, `WhatsAppGatewayPort`, `PushNotificationPort`, `EmailMailerPort`) plus `ObjectStoragePort` (`MinIO`/`S3`), never vendor SDKs directly. Concrete providers live in `src/adapters/` and can be swapped in one file with a mock/sandbox adapter for local testing ([INTEGRATIONS.md §1a](INTEGRATIONS.md#1a-provider-agnostic-adapter-interfaces)).
+6. **Zero Heavy ORM on Hot Paths:** Use `pg` + Kysely typed SQL builders inside `withSocietyTx()` instead of TypeORM/Prisma, preserving PgBouncer transaction-mode compatibility, Read Replica routing, and sub-50 ms query latency.
 
 ---
 
@@ -280,3 +281,4 @@ The database schema upgrades are implemented across [db/migrations/](../db/migra
 | --- | --- | --- | --- |
 | 1.0 | 14-12-2026 | Architecture & Product team | Initial high-scale single-database architecture plan: Read Replicas + PgBouncer, Redis caching, offline guard mode, monthly partitioning, `society_live_counters`, incremental analytics rollups, and phased rollout to 10M+ users |
 | 1.1 | 14-12-2026 | Architecture & Product team | Added provider-agnostic Ports & Adapters layer (`src/ports/`, `src/adapters/`) for the 5 external pipes + object storage |
+| 1.2 | 14-12-2026 | Architecture & Product team | Locked backend runtime stack to NestJS + FastifyAdapter (`@nestjs/platform-fastify`) + `pg`/Kysely |

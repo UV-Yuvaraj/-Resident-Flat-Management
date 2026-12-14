@@ -163,7 +163,7 @@ The documents are the single source of truth. If the code and the documents disa
 | --- | --- |
 | Admin portal and website | React / Next.js |
 | Mobile apps | React Native (Android and iOS, with offline SQLite sync for guard tablets) |
-| Backend | Modular API services (Node.js / Go) under `/api/v1` + WebSocket push hub |
+| Backend | **NestJS (TypeScript) with FastifyAdapter** (`@nestjs/platform-fastify`) + `pg`/Kysely under `/api/v1` + WebSocket push hub |
 | Database | Single logical PostgreSQL database (Primary + Read Replicas + PgBouncer transaction pooling) |
 | Caching & queues | Redis Cluster (OTP, RBAC permissions, active gate passes, live dashboard cache, async queues) |
 | Analytics & reporting | In-DB `society_live_counters`, incremental rollups, Read-Replica streaming report workers → S3/GCS |
