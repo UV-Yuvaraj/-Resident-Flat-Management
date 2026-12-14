@@ -227,7 +227,11 @@ db/
     ├── 0010_reports_analytics.sql
     ├── 0011_scale_and_analytics.sql
     └── 0012_accounting_ledger_and_saas.sql
-.env.development.example      ← local dev environment template (mock/console adapters + MinIO)
+.github/
+└── workflows/
+    └── ci.yml                ← automated PostgreSQL 16 setup.sql + verify_all.sql CI check
+.env.local.example            ← personal laptop overrides template (copy to .env.local)
+.env.development.example      ← shared dev environment template (copy to .env.development)
 .env.staging.example          ← staging/pilot environment template (sandbox providers)
 .env.production.example       ← production 10M+ scale template (PgBouncer primary/replicas + KMS)
 .gitignore                    ← blocks real .env* secret files from git commits
