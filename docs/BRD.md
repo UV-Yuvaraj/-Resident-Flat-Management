@@ -121,6 +121,9 @@ Society management committees cannot reliably answer *"who lives in flat A-302 r
 | BR-15 | The society must be able to search and export its resident list. | Should |
 | BR-16 | The flat record must state who pays maintenance (owner or tenant). | Should |
 | BR-17 | Residents must be reminded before a tenant's lease end date. | Could |
+| BR-18 | Guard gate workflows must operate offline-first in poor connectivity and never expose unmasked resident mobiles. | Must |
+| BR-19 | Society finances must support balanced double-entry bookkeeping, bank statement reconciliation, and Tally/Excel exports. | Must |
+| BR-20 | The platform must manage SaaS subscription plans, trials, GST invoices, and automated renewals per society. | Must |
 
 ## 7. Business Rules
 
@@ -206,3 +209,4 @@ Society management committees cannot reliably answer *"who lives in flat A-302 r
 | Version | Date | Author | Change |
 | --- | --- | --- | --- |
 | 1.0 | 11-11-2026 | Product team | First draft |
+| 1.1 | 14-12-2026 | Product & Architecture team | Added BR-18 (offline guard & privacy), BR-19 (double-entry accounting & reconciliation), and BR-20 (SaaS subscription billing) |

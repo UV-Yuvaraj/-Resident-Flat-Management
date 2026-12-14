@@ -1,0 +1,46 @@
+name: CI — Database & Isolation Verification
+
+on:
+  push:
+    branches: [main, develop, staging, "docs/**", "feature/**"]
+  pull_request:
+    branches: [main, develop, staging]
+
+jobs:
+  db-verify:
+    name: PostgreSQL 16 Migrations & RLS Suite
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: smartgate_ci
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U postgres -d smartgate_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Run migrations and seed (db/setup.sql)
+        env:
+          PGPASSWORD: ci_postgres_password
+        run: |
+          psql -h 127.0.0.1 -p 5432 -U postgres -d smartgate_ci -v ON_ERROR_STOP=1 -f db/setup.sql
+
+      - name: Run isolation, partitioning & ledger verification (db/tests/verify_all.sql)
+        env:
+          PGPASSWORD: ci_postgres_password
+        run: |
+          psql -h 127.0.0.1 -p 5432 -U postgres -d smartgate_ci -v ON_ERROR_STOP=1 -f db/tests/verify_all.sql

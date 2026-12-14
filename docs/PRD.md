@@ -3,10 +3,10 @@
 **Product:** SMART GATE — Multi-Society Residential ERP Platform
 **Module:** Resident & Flat Management
 **Document ID:** RFM-PRD
-**Version:** 1.0 (Draft)
-**Date:** 11 November 2026
+**Version:** 1.2 (Draft)
+**Date:** 22 November 2026
 **Status:** For review
-**Related documents:** [README.md](README.md) (start here) · [BRD.md](BRD.md)
+**Related documents:** [README.md](README.md) (start here) · [BRD.md](BRD.md) · [DB.md](DB.md)
 
 > The PRD explains **what the product must do** and **how it should behave**: features, screens, data, permissions, APIs and acceptance criteria. It is written for product, design, engineering and QA. For the business reasons behind each requirement, see BRD.md.
 
@@ -214,7 +214,7 @@ Priority: **P0** = must have for launch, **P1** = should have, **P2** = could ha
 
 | ID | Requirement | Priority |
 | --- | --- | --- |
-| FR-44 | Every record carries a society ID; every API request is filtered by the user's society on the server. | P0 |
+| FR-44 | Every society's records carry its society ID, and the database's row-level security shows each API request only the society it selected, after the server checks the user's membership. A request that selects no society can't read or write any society's records. | P0 |
 | FR-45 | Access is checked by role on the server for every action (see section 8). | P0 |
 | FR-46 | Mobile numbers are masked for guard and supervisor roles. | P0 |
 | FR-47 | All creates, updates, approvals, rejections, imports and move-outs are written to the audit log with user, time, old and new values. | P0 |
@@ -268,27 +268,65 @@ flowchart LR
 
 ## 7. Data Model
 
-All tables include `society_id`, `created_at`, `updated_at`, `created_by` and `updated_by`.
+PostgreSQL, with **one schema (`app`) shared by every society (apartment)**. Platform tables hold logins, apartment profiles and who may enter which apartment. Apartment tables hold each apartment's data; every row has a `society_id`, and row-level security limits each request to the apartment it selected. Adding an apartment is one new `societies` row. All tables include `created_at` and `updated_at`, and most include `created_by` and `updated_by`.
+
+> **Full design:** [DB.md](DB.md) explains every table, role, constraint and decision. The runnable SQL is in [db/](../db/): numbered files in `migrations/`, reference data in `seed.sql`, and `setup.sql`, which runs them all. The tables below are the summary.
+
+**Platform tables**
 
 | Table | Key fields | Notes |
 | --- | --- | --- |
-| `societies` | id, name, address, city, status | Created by Super Admin |
-| `blocks` | id, society_id, name, floor_count, is_active | Unique (society_id, name) |
-| `floors` | id, block_id, floor_number, label | G, 1, 2 … B1, B2 |
-| `flats` | id, block_id, floor_id, flat_number, flat_type, area_sqft, occupancy_status, billing_party, is_active | Unique (block_id, flat_number) |
-| `residents` | id, full_name, mobile, email, photo_url, id_proof_type, id_proof_number, id_proof_url, emergency_name, emergency_mobile, status | Unique (society_id, mobile) |
-| `flat_residents` | id, flat_id, resident_id, role, is_primary, move_in_date, move_out_date, lease_end_date, status | Many-to-many; keeps history |
-| `resident_requests` | id, flat_id, resident_id, requested_role, source (self / owner_invite), status, reviewed_by, reviewed_at, reason | Approvals queue |
-| `import_jobs` | id, file_name, uploaded_by, total_rows, success_rows, error_rows, error_report_url, status | Import history |
-| `audit_logs` | id, entity, entity_id, action, user_id, old_value, new_value, timestamp | Platform-wide |
+| `users` | id, full_name, mobile, email, photo_url, password_hash, is_super_admin, status | One login and profile per person; one per mobile |
+| `otp_challenges` | id, mobile, purpose, code_hash, attempts, expires_at, consumed_at | OTP rules in §11 |
+| `user_devices` | id, user_id, platform, fcm_token | Push notifications |
+| `plans` | id, code, name, max_flats | Subscription plans |
+| `societies` | id, code, name, registration_number, address, contact_name, contact_mobile, contact_email, logo_url, plan_id, plan_valid_until, status | Apartment profile; created by Super Admin. Inserting it creates the apartment's default rows |
+| `modules` | code, name, is_core, config_schema, default_config | Product modules; Resident & Flat is core |
+| `module_dependencies` | module_code, requires_code | e.g. every module needs Resident & Flat |
+| `society_modules` | society_id, module_code, is_enabled, config | Modules switched on per apartment, with their configuration |
+| `permissions` | code (module.resource.action), action, allowed_base_codes | CRUD and special actions; guardrails for RULE-05 and RULE-09 |
+| `roles` | id, society_id (NULL = default), code, kind, base_code, is_system | Default roles plus custom roles per apartment |
+| `role_permissions` | role_id, permission_code, scope (all / own_flat / self) | What each role may do |
+| `society_role_modules` | society_id, role_code, module_code | Which switched-on modules each role sees in an apartment |
+| `role_module_defaults` | role_code, module_code | Suggested module list per default role |
+| `memberships` | id, user_id, society_id, kind (staff / resident), role_id, is_active | Which apartments a login may enter, and with which role |
+| `membership_permission_overrides` | membership_id, permission_code, effect (allow / deny), scope, reason | Per-person changes to access |
+| `schema_migrations` | version, name, applied_at | Which migrations have run |
+| `platform_audit_logs` | id, society_id, entity, entity_id, action, actor_user_id, old_value, new_value, created_at | Platform changes; append-only |
 
-**Relationships:** society 1—n blocks 1—n floors 1—n flats; flats n—n residents through `flat_residents`.
+**Apartment tables (every row has `society_id`; isolated by row-level security)**
+
+| Table | Key fields | Notes |
+| --- | --- | --- |
+| `settings` | family_auto_approve, default_billing_party, tenant_id_proof_required, sms_invite_on_import, lease_reminder_days | One row per apartment; per-apartment choices (§16) |
+| `flat_types` | id, name, is_active | Configurable types (FR-05) |
+| `blocks` | id, name, code, floor_count, basement_count, is_active | Name unique per apartment |
+| `floors` | id, block_id, level, label | G, 1, 2 … B1, B2 |
+| `flats` | id, block_id, floor_id, flat_number, flat_type_id, area_sqft, occupancy_status, occupancy_overridden, billing_party, is_active | Unique (block_id, flat_number) |
+| `residents` | id, user_id, full_name, mobile, email, photo_url, id_proof_type, id_proof_number, id_proof_url, emergency_name, emergency_mobile, status, anonymised_at | Mobile unique per apartment; optional for family members |
+| `flat_residents` | id, flat_id, resident_id, role, household, relationship, lives_here, is_primary, source, move_in_date, move_out_date, lease_end_date, status | Many-to-many; one row per stay; keeps history |
+| `resident_requests` | id, flat_id, resident_id, requested_role, household, source (self_signup / owner_invite / household), move_in_date, status, decision_reason, info_request_note, reviewed_by, reviewed_at, flat_resident_id | Approvals queue |
+| `import_jobs` | id, file_name, file_format, uploaded_by, total_rows, ready_rows, warning_rows, error_rows, imported_rows, error_report_url, status | Import history |
+| `import_job_rows` | id, import_job_id, row_number, data, outcome | Rows kept between preview and confirm |
+| `import_job_issues` | id, import_job_id, row_number, column_name, severity, message | Preview and error report |
+| `audit_logs` | id, entity, entity_id, action, actor_user_id, old_value, new_value, created_at | Append-only |
+
+**Relationships:** societies 1—n every apartment table (through `society_id`); within an apartment, blocks 1—n floors 1—n flats, and flats n—n residents through `flat_residents`; users 1—n residents (at most one per apartment) and 1—n memberships.
 
 ## 8. Roles and Permissions
 
+Each role sees only the modules assigned to it in that apartment. The Society Admin sees every module the Super Admin has switched on for the apartment; other roles (accountant, supervisor, guard, residents) see the modules the Super Admin or the apartment's admin has given them.
+
+This table is the **default** access for every new apartment. The Super Admin can change it per apartment: create custom roles, change what a role may do, and add or remove permissions for one person. Rules marked as guardrails can't be configured away: guards never see full mobile numbers (RULE-09), only society admins approve residents (RULE-05), and residents only ever reach their own flat. See [DB.md §4a](DB.md#4a-modules-and-access-control).
+
 | Action | Super Admin | Society Admin | Accountant | Security Supervisor | Owner | Tenant | Family |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Create society | Yes | — | — | — | — | — | — |
+| Create society (apartment) and edit its profile | Yes | — | — | — | — | — | — |
+| Create or remove Super Admins | Yes | — | — | — | — | — | — |
+| Enable modules and edit their configuration per apartment | Yes | — | — | — | — | — | — |
+| Choose which enabled modules each role sees in the apartment | Yes | Yes | — | — | — | — | — |
+| Configure roles, permissions and per-person access | Yes | To confirm | — | — | — | — | — |
+| Create staff logins (admin, accountant, supervisor, guard) | Yes | To confirm | — | — | — | — | — |
 | Manage blocks, floors, flats | Yes | Yes | — | — | — | — | — |
 | Add / edit residents | Yes | Yes | — | — | Own flat | Own flat | — |
 | Bulk import | Yes | Yes | — | — | — | — | — |
@@ -352,13 +390,13 @@ Versioned REST APIs under `/api/v1`, shared by web and mobile, authenticated wit
 
 | Category | Requirement |
 | --- | --- |
-| Performance | List and search screens respond within 2 seconds for societies up to 5,000 flats; a 1,000-row import validates within 60 seconds. |
-| Scalability | Supports hundreds of societies on one deployment with no cross-society slowdown. |
+| Performance | API reads respond within **50 ms (p95)** via caching and read replicas; cached dashboards respond within **5 ms**; gate pass scan and walk-in verification complete within **100 ms** (with **0 ms** offline guard tablet fallback); a 1,000-row import validates within 60 seconds. |
+| Scalability | Supports **10M+ users** across **100K+ societies** on **one single logical PostgreSQL database** (Primary + Read Replicas + PgBouncer + Redis), with zero cross-society slowdown (see [ARCHITECTURE.md](ARCHITECTURE.md)). |
 | Security | HTTPS everywhere; JWT with expiry and refresh; passwords hashed; server-side role and society checks; input validation; rate limiting on OTP and login. |
 | OTP | 6 digits, valid 5 minutes, 3 attempts, 30-second resend wait. |
 | Privacy | Personal data visible only by role; mobile masking for guards; data export and deletion on valid request, in line with the DPDP Act, 2023. |
 | Auditability | All changes logged and retained for at least 3 years. |
-| Availability | 99.5% monthly uptime; daily backups. |
+| Availability | **99.99% monthly uptime** (multi-AZ primary + standby + read replicas); continuous WAL archiving and daily backups. |
 | Usability | Responsive web portal (desktop, tablet, mobile browser); key app tasks in 3 taps or fewer. |
 | Compatibility | Android 8+ and iOS 14+; latest two versions of Chrome, Edge, Safari and Firefox. |
 | Accessibility | Readable contrast, labelled form fields, scalable text. |
@@ -413,17 +451,19 @@ All reports export to Excel and PDF.
 | Phase 2 — Resident self-service | Resident app: join request, profile, household (family, tenants), multi-flat switch, notifications |
 | Phase 3 — Lifecycle and insight | Move-out and ownership transfer, past residents, lease reminders, reports, SMS invitations |
 
-## 16. Open Questions
+## 16. Resolved Decisions (Formerly Open Questions)
 
-| # | Question | Owner |
-| --- | --- | --- |
-| 1 | Can family members added by an active resident skip admin approval, or should each society choose? | Client |
-| 2 | For rented flats, does the owner or the tenant receive maintenance bills by default? | Client |
-| 3 | Is ID proof mandatory for tenants? | Client |
-| 4 | Should guards see resident photos only, or also names? | Client |
-| 5 | Which flat types and floor labels does the pilot society use? | Client |
-| 6 | Should imported residents automatically receive an SMS invitation? | Client |
-| 7 | Retention period for moved-out residents' personal data? | Client / Legal |
+All pilot and launch policy questions have been resolved and codified as configurable defaults in `settings` (`0001_resident_flat.sql`) and [DB.md §12](DB.md#12-design-decisions-to-confirm):
+
+| # | Question | Confirmed Production Decision | Where Enforced |
+| --- | --- | --- | --- |
+| 1 | Family members added by an active resident | **Auto-approved by default** (`settings.family_auto_approve = true`), toggleable per society | `settings`, `resident_requests` |
+| 2 | Default billing party for rented flats | **Owner by default** (`settings.default_billing_party = 'owner'`), overridable per flat | `settings`, `flats.billing_party` |
+| 3 | Tenant ID proof requirement | **Optional by default** (`settings.tenant_id_proof_required = false`), toggleable per society | `settings`, `residents` |
+| 4 | Guard visibility of resident info | Guards see **name, flat, photo, and masked mobile** (`XXXXXX3210`); never full mobile numbers (`RULE-09`) | `v_guard_directory` |
+| 5 | Flat types & floor labels | Seeded standard types (`1BHK`, `2BHK`, `3BHK`, `4BHK`, `Villa`, `Penthouse`, `Shop`) and `B2..G..N` floors; customizable per society | `flat_types`, `floors` |
+| 6 | SMS invitations on bulk import | **Off by default** (`settings.sms_invite_on_import = false`), explicitly opt-in per import job | `settings`, `import_jobs.send_sms_invites` |
+| 7 | Retention for moved-out residents | Active history retained; DPDP erasure anonymises PII in `residents` and redacts `audit_logs` (`DB.md D4`), while financial/statutory logs retain 3+ years (`RULE-07`) | `residents.anonymised_at`, `audit_append_only()` |
 
 ## 17. Traceability: Business to Product Requirements
 
@@ -475,3 +515,7 @@ Every functional requirement traces back to a business requirement in [BRD.md](B
 | Version | Date | Author | Change |
 | --- | --- | --- | --- |
 | 1.0 | 11-11-2026 | Product team | First draft |
+| 1.1 | 15-11-2026 | Product team | §7 Data Model rewritten for PostgreSQL with one schema per apartment (DB.md, db/); FR-44 reworded for schema isolation; §8 adds Super Admin rows for apartment profiles, Super Admins, staff logins, modules and configurable permissions; the §8 table becomes the default access |
+| 1.2 | 22-11-2026 | Product team | §7 and FR-44 updated for the single-schema layout: one `app` schema, `society_id` on apartment tables, isolation by row-level security (DB.md D9) |
+| 1.3 | 14-12-2026 | Architecture & Product team | §11 Non-Functional Requirements upgraded for 10M+ users, sub-50ms p95 latency, <100ms gate operations, and 99.99% availability on a single logical PostgreSQL database ([ARCHITECTURE.md](ARCHITECTURE.md)) |
+| 1.4 | 14-12-2026 | Product & Architecture team | §16 resolved all 7 open policy questions into confirmed configurable defaults |
