@@ -227,4 +227,8 @@ db/
     ├── 0010_reports_analytics.sql
     ├── 0011_scale_and_analytics.sql
     └── 0012_accounting_ledger_and_saas.sql
+.env.development.example      ← local dev environment template (mock/console adapters + MinIO)
+.env.staging.example          ← staging/pilot environment template (sandbox providers)
+.env.production.example       ← production 10M+ scale template (PgBouncer primary/replicas + KMS)
+.gitignore                    ← blocks real .env* secret files from git commits
 ```

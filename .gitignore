@@ -1,0 +1,18 @@
+# Environment secrets (commit only *.example templates)
+.env
+.env.*
+!.env.*.example
+!.env.example
+
+# Dependencies & builds
+node_modules/
+dist/
+build/
+.next/
+coverage/
+
+# Logs & temp files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
