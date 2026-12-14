@@ -210,6 +210,14 @@ src/
 │   ├── outbox/                # Transactional outbox_events -> async worker dispatch
 │   ├── idempotency/           # Idempotency-Key guard for payments, gate sync, bookings
 │   └── db-pools/              # Primary Pool (PgBouncer) vs Read Replica Pool
+├── ports/                     # Thin vendor-agnostic interfaces (zero third-party SDK imports in modules)
+│   ├── payment-gateway.port   # createOrder, verifyWebhookSignature, refundPayment
+│   ├── sms-gateway.port       # sendDltSms (OTP, alerts)
+│   ├── whatsapp.port          # sendTemplateMessage (receipts, passes, notices)
+│   ├── push.port              # sendWakeupPush (FCM / APNs)
+│   ├── email.port             # sendTransactionalEmail (reports, GST invoices)
+│   └── object-storage.port    # createPresignedPut, createPresignedGet, deleteObject (MinIO / S3 / GCS)
+├── adapters/                  # Concrete swappable implementations (Razorpay/Cashfree, MSG91, Meta, FCM/APNs, SES, MinIO/S3)
 ├── modules/                   # 1-to-1 with Modules 1–12
 │   ├── platform-access/
 │   ├── resident-flat/
@@ -230,6 +238,7 @@ src/
 2. **Transactional Outbox (`outbox_events`):** Any action that triggers notifications, live counter updates, or cache invalidation writes an `outbox_events` row **inside the same PostgreSQL transaction** so data and side-effects never drift out of sync.
 3. **Idempotency Keys:** Required on all payment webhooks, amenity bookings, bulk `import_jobs`, and offline guard sync events.
 4. **Per-Society Rate Limiting (Noisy-Neighbor Guard):** Token-bucket limits at the API Gateway keyed by `(ip)`, `(user_id)`, and `(society_id)` for OTP requests, bulk imports, and heavy report generation.
+5. **Ports & Adapters for External Pipes:** Business modules only call the 5 external pipe interfaces (`PaymentGatewayPort`, `SmsGatewayPort`, `WhatsAppGatewayPort`, `PushNotificationPort`, `EmailMailerPort`) plus `ObjectStoragePort` (`MinIO`/`S3`), never vendor SDKs directly. Concrete providers live in `src/adapters/` and can be swapped in one file with a mock/sandbox adapter for local testing ([INTEGRATIONS.md §1a](INTEGRATIONS.md#1a-provider-agnostic-adapter-interfaces)).
 
 ---
 
@@ -270,3 +279,4 @@ The database schema upgrades are implemented across [db/migrations/](../db/migra
 | Version | Date | Author | Change |
 | --- | --- | --- | --- |
 | 1.0 | 14-12-2026 | Architecture & Product team | Initial high-scale single-database architecture plan: Read Replicas + PgBouncer, Redis caching, offline guard mode, monthly partitioning, `society_live_counters`, incremental analytics rollups, and phased rollout to 10M+ users |
+| 1.1 | 14-12-2026 | Architecture & Product team | Added provider-agnostic Ports & Adapters layer (`src/ports/`, `src/adapters/`) for the 5 external pipes + object storage |

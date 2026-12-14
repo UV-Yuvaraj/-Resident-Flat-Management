@@ -15,6 +15,20 @@
 2. **Strict Idempotency:** Every external callback (`gateway_payment_id`, `utr_reference`, `hardware_event_id`) is deduplicated via Redis + database unique constraints so retries never duplicate receipts, entries, or ledger postings.
 3. **Per-Society Credentials Where Needed:** Society payment settlement accounts (merchant IDs/sub-merchants) and optional DLT headers are isolated per `society_id`; platform credentials live in KMS/Secrets Manager.
 4. **Never Block User Flows:** Outbound SMS, WhatsApp, email, and push deliveries run via `outbox_events` and worker queues with exponential backoff.
+5. **Self-Hosted Everything Else:** Database (PostgreSQL + Read Replicas), caching/queues (Redis/Valkey + BullMQ), WebSockets, analytics, double-entry accounting, Tally XML, and object storage (MinIO S3-compatible or S3/GCS) run 100% on your own stack with zero third-party SaaS lock-in.
+
+## 1a. Provider-Agnostic Adapter Interfaces
+
+Each of the 5 regulated/OS external pipes (plus object storage) sits behind a tiny single-responsibility interface in `src/ports/`. Business modules depend **only** on the interface—never on Razorpay, MSG91, Meta, Firebase, or SES SDKs directly—so swapping a provider or using a local mock adapter in tests requires changing **one adapter file**:
+
+| Port Interface | Minimal Contract | Swappable Adapters |
+| --- | --- | --- |
+| `PaymentGatewayPort` | `createOrder()`, `verifyWebhookSignature()`, `parseWebhookEvent()`, `refundPayment()` | `RazorpayAdapter`, `CashfreeAdapter`, `PayUAdapter`, `MockPaymentAdapter` |
+| `SmsGatewayPort` | `sendDltSms(mobile, templateId, vars)` | `Msg91Adapter`, `KaleyraAdapter`, `AirtelIqAdapter`, `ConsoleSmsAdapter` |
+| `WhatsAppGatewayPort` | `sendTemplate(mobile, templateName, params, mediaUrl?)` | `MetaCloudApiAdapter`, `GupshupAdapter`, `MockWhatsAppAdapter` |
+| `PushNotificationPort` | `sendToTokens(tokens[], payload, priority)` | `FcmApnsAdapter` (FCM + APNs), `MockPushAdapter` |
+| `EmailMailerPort` | `sendEmail(to[], subject, html, attachments?)` | `SesAdapter`, `PostmarkAdapter`, `SmtpRelayAdapter` |
+| `ObjectStoragePort` | `createPresignedPut()`, `createPresignedGet()`, `deleteObject()` | `MinioAdapter` (self-hosted), `AwsS3Adapter`, `GcsAdapter` |
 
 ---
 
@@ -73,3 +87,4 @@
 | Version | Date | Author | Change |
 | --- | --- | --- | --- |
 | 1.0 | 14-12-2026 | Architecture & Product team | Initial integration blueprint for payment gateways, messaging, storage, hardware, and Tally export |
+| 1.1 | 14-12-2026 | Architecture & Product team | Added §1a provider-agnostic Port/Adapter interfaces for swapping external providers in one file |
