@@ -384,7 +384,7 @@ Never edit a migration that has already run anywhere; add a new one instead.
 | Creating an apartment is one `INSERT`: no schema, role or provisioning step | Every apartment index carries `society_id`; unique rules and busy indexes start with it |
 | Platform-wide reports read live data through `v_platform_*` views; no nightly copy into a platform table | Those views bypass isolation by design, so they are read-only, named `v_platform_*`, and used only on super admin screens |
 | One schema, one set of roles: dev, test and production can share a PostgreSQL cluster as separate databases | Back up, restore, export or delete one apartment by `society_id` (for example `COPY (SELECT … WHERE society_id = …)`), not with a single `pg_dump -n` |
-| Comfortable well beyond a few thousand apartments in one database | The largest tables (`audit_logs`, `visits`, `notifications`, `vehicle_movements`) grow with every apartment together; partition them by `created_at` (or by `society_id` hash) when they get large |
+| Comfortable well beyond a few thousand apartments in one database; scales to **10M+ users** on one logical database via Read Replicas, Redis caching, and Citus co-location if needed | The largest tables (`audit_logs`, `visits`, `notifications`, `vehicle_movements`, `helper_attendance`, `ticket_events`, `meter_readings`) are partitioned monthly by date; reads/reports route to Read Replicas and hot lookups use Redis ([ARCHITECTURE.md](ARCHITECTURE.md)) |
 
 ## 12. Design decisions to confirm
 
@@ -425,7 +425,7 @@ There is no per-apartment step: the API creates an apartment by inserting its `s
 
 Each migration runs in one transaction, so it either applies completely or not at all.
 
-At scale, consider monthly partitioning of `audit_logs` by `created_at`. It is the fastest-growing table and must be kept for at least 3 years.
+At scale, apply monthly partitioning on high-growth tables (`audit_logs`, `visits`, `vehicle_movements`, `notifications`, `helper_attendance`, `ticket_events`), route read/report workloads to PostgreSQL Read Replicas, offload hot lookups (`otp_challenges`, RBAC permissions, active gate passes, live dashboard counters) to Redis, and batch sequence allocation—see [ARCHITECTURE.md](ARCHITECTURE.md) for the full single-database scaling blueprint.
 
 ---
 
@@ -435,3 +435,4 @@ At scale, consider monthly partitioning of `audit_logs` by `created_at`. It is t
 | --- | --- | --- | --- |
 | 1.0 | 15-11-2026 | Product team | First draft: schema-per-apartment layout, platform and apartment tables, provisioning, roles, modules and configurable permissions |
 | 1.1 | 22-11-2026 | Product team | Single-schema layout (D9): one `app` schema, `society_id` and row-level security on apartment tables, composite foreign keys, apartments created by one `INSERT`, one set of migrations in `db/migrations/`; `platform.society_daily_metrics` replaced by `v_platform_daily_metrics`; D19 added |
+| 1.2 | 14-12-2026 | Architecture & Product team | Linked §11 and §13 to [ARCHITECTURE.md](ARCHITECTURE.md) for single-DB scaling to 10M+ users (Read Replicas, monthly partitioning, Redis caching, and lock/bottleneck elimination) |

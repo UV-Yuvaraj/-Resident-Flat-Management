@@ -5,7 +5,7 @@
 **Version:** 1.0 (Draft)
 **Date:** 22 November 2026
 **Status:** For review
-**Related documents:** [README.md](README.md) · [DB.md](DB.md) (design rules and decisions) · [PRD.md](PRD.md) · [modules/](modules/)
+**Related documents:** [README.md](README.md) · [DB.md](DB.md) (design rules and decisions) · [PRD.md](PRD.md) · [ARCHITECTURE.md](ARCHITECTURE.md) (single-DB scaling & analytics) · [modules/](modules/)
 
 > This is the catalogue of the whole SMART GATE database: every module, every table, how they link and where they are defined. The reasons behind the design (isolation, roles, guardrails, decisions D1 – D19) are in [DB.md](DB.md); screens and user flows are in each module's document. The runnable SQL is in [db/migrations/](../db/migrations/). If this document and the SQL disagree, the SQL wins; fix this document in the same pull request.
 
@@ -565,9 +565,10 @@ Because modules can be switched off per apartment (D11), a module's tables exist
 
 - **Setting up:** `psql -d smartgate -v ON_ERROR_STOP=1 -f db/setup.sql` runs migrations 0 – 10 and the seed data ([DB.md §13](DB.md#13-setting-up-a-database)).
 - **Adding a module or table:** follow the checklist in [DB.md §10](DB.md#10-changing-the-schema): new numbered migration, `society_id`, composite foreign keys, `enable_society_isolation`, `security_invoker` views, `check_society_isolation()`. Then add it to this document, to `modules` and `permissions` in the seed (for a switchable module), and to a module document in [modules/](modules/).
-- **Fastest-growing tables** (all apartments together): `audit_logs`, `visits`, `vehicle_movements`, `notifications`, `helper_attendance`, `ticket_events`. Partition them by `created_at` (monthly) when they get large; `audit_logs` must be kept at least 3 years.
-- **Retention to confirm:** OTP codes and device tokens can be deleted; report files after 90 days (RA-3); `daily_metrics` 3 years (RA-2).
-- **Background jobs** (notification sender, report scheduler, nightly snapshot, lease reminders) work one apartment at a time, setting `app.society_id` for each.
+- **Fastest-growing tables** (all apartments together): `audit_logs`, `visits`, `vehicle_movements`, `notifications`, `helper_attendance`, `ticket_events`, `meter_readings`. Use **PostgreSQL declarative monthly range partitioning** from launch; `audit_logs` must be kept at least 3 years.
+- **High-concurrency scaling (one single database):** Route reads, `v_platform_daily_metrics`, and `report_runs` to **PostgreSQL Read Replicas**; replace live 16-query `v_dashboard_today` scans with incremental `society_live_counters` + **Redis caching**; batch `next_document_number()` sequence allocation and high-volume notification/log inserts (see [ARCHITECTURE.md](ARCHITECTURE.md)).
+- **Retention to confirm:** OTP codes (moved to Redis with 5-min TTL) and device tokens can be deleted; report files after 90 days (RA-3); `daily_metrics` 3 years (RA-2).
+- **Background jobs** (notification sender, report scheduler, incremental metric rollups, lease reminders) process active apartments in batches on Read Replicas / worker queues, setting `app.society_id` per apartment write.
 
 ---
 
@@ -576,3 +577,4 @@ Because modules can be switched off per apartment (D11), a module's tables exist
 | Version | Date | Author | Change |
 | --- | --- | --- | --- |
 | 1.0 | 22-11-2026 | Product team | First version: all 12 modules (Platform & Super Admin, Access Control and the ten business modules), 81 tables, ER diagrams, cross-module links and shared behaviour, from migrations 0 – 10 |
+| 1.1 | 14-12-2026 | Architecture & Product team | Updated §18 Growth and maintenance and linked [ARCHITECTURE.md](ARCHITECTURE.md) for single-DB scaling (monthly partitioning, Read Replicas, Redis cache, incremental counters) |

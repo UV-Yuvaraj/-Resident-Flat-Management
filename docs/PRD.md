@@ -390,13 +390,13 @@ Versioned REST APIs under `/api/v1`, shared by web and mobile, authenticated wit
 
 | Category | Requirement |
 | --- | --- |
-| Performance | List and search screens respond within 2 seconds for societies up to 5,000 flats; a 1,000-row import validates within 60 seconds. |
-| Scalability | Supports hundreds of societies on one deployment with no cross-society slowdown. |
+| Performance | API reads respond within **50 ms (p95)** via caching and read replicas; cached dashboards respond within **5 ms**; gate pass scan and walk-in verification complete within **100 ms** (with **0 ms** offline guard tablet fallback); a 1,000-row import validates within 60 seconds. |
+| Scalability | Supports **10M+ users** across **100K+ societies** on **one single logical PostgreSQL database** (Primary + Read Replicas + PgBouncer + Redis), with zero cross-society slowdown (see [ARCHITECTURE.md](ARCHITECTURE.md)). |
 | Security | HTTPS everywhere; JWT with expiry and refresh; passwords hashed; server-side role and society checks; input validation; rate limiting on OTP and login. |
 | OTP | 6 digits, valid 5 minutes, 3 attempts, 30-second resend wait. |
 | Privacy | Personal data visible only by role; mobile masking for guards; data export and deletion on valid request, in line with the DPDP Act, 2023. |
 | Auditability | All changes logged and retained for at least 3 years. |
-| Availability | 99.5% monthly uptime; daily backups. |
+| Availability | **99.99% monthly uptime** (multi-AZ primary + standby + read replicas); continuous WAL archiving and daily backups. |
 | Usability | Responsive web portal (desktop, tablet, mobile browser); key app tasks in 3 taps or fewer. |
 | Compatibility | Android 8+ and iOS 14+; latest two versions of Chrome, Edge, Safari and Firefox. |
 | Accessibility | Readable contrast, labelled form fields, scalable text. |
@@ -515,3 +515,4 @@ Every functional requirement traces back to a business requirement in [BRD.md](B
 | 1.0 | 11-11-2026 | Product team | First draft |
 | 1.1 | 15-11-2026 | Product team | §7 Data Model rewritten for PostgreSQL with one schema per apartment (DB.md, db/); FR-44 reworded for schema isolation; §8 adds Super Admin rows for apartment profiles, Super Admins, staff logins, modules and configurable permissions; the §8 table becomes the default access |
 | 1.2 | 22-11-2026 | Product team | §7 and FR-44 updated for the single-schema layout: one `app` schema, `society_id` on apartment tables, isolation by row-level security (DB.md D9) |
+| 1.3 | 14-12-2026 | Architecture & Product team | §11 Non-Functional Requirements upgraded for 10M+ users, sub-50ms p95 latency, <100ms gate operations, and 99.99% availability on a single logical PostgreSQL database ([ARCHITECTURE.md](ARCHITECTURE.md)) |

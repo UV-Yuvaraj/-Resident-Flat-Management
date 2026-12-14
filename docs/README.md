@@ -25,6 +25,7 @@ If this module's data is wrong, the rest of the platform is wrong. Treat changes
 | [PRD.md](PRD.md) | **What** the product does and **how** it behaves | Designing, building, testing or reviewing a feature |
 | [DB.md](DB.md) | **How the data is stored**: tables, constraints, society isolation | Writing queries, migrations or APIs; reviewing data changes |
 | [DATABASE.md](DATABASE.md) | **The whole database at a glance**: all 12 modules, every table, ER diagrams, links between modules | Finding a table, seeing how modules connect, onboarding to the data model |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | **System & software architecture** for 10M+ users on a single PostgreSQL database, caching, real-time analytics & reporting | Designing services, scaling PostgreSQL, configuring Redis/Replicas, building reports |
 | [modules/](modules/) | **Each module's tables, screens and user flows** for web and mobile | Building or testing a screen in a module |
 
 **Rule of thumb:** BRD = the "why" and "what", PRD = the "how". Every PRD requirement traces back to a BRD requirement (PRD section 17).
@@ -48,7 +49,8 @@ If this module's data is wrong, the rest of the platform is wrong. Treat changes
 | Who can do what (permissions) | PRD §8 |
 | Import file columns and validation | PRD §9 |
 | API endpoints | PRD §10 |
-| Performance, security, privacy targets | PRD §11 |
+| Performance, security, privacy targets | PRD §11, [ARCHITECTURE.md §1](ARCHITECTURE.md#1-design-goals--target-slas) |
+| High-scale single-DB, caching, analytics | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Notifications to send | PRD §12 |
 | Reports | PRD §13 |
 | How a feature is accepted | PRD §14 |
@@ -156,10 +158,12 @@ The documents are the single source of truth. If the code and the documents disa
 | Layer | Technology |
 | --- | --- |
 | Admin portal and website | React / Next.js |
-| Mobile apps | React Native (Android and iOS) |
-| Backend | Node.js REST APIs, versioned under `/api/v1` |
-| Database | PostgreSQL |
-| Auth and security | JWT, role-based access control, OTP via SMS, rate limiting, audit logs |
+| Mobile apps | React Native (Android and iOS, with offline SQLite sync for guard tablets) |
+| Backend | Modular API services (Node.js / Go) under `/api/v1` + WebSocket push hub |
+| Database | Single logical PostgreSQL database (Primary + Read Replicas + PgBouncer transaction pooling) |
+| Caching & queues | Redis Cluster (OTP, RBAC permissions, active gate passes, live dashboard cache, async queues) |
+| Analytics & reporting | In-DB `society_live_counters`, incremental rollups, Read-Replica streaming report workers → S3/GCS |
+| Auth and security | JWT, role-based access control, OTP via SMS, per-society rate limiting, audit logs |
 | Integrations | SMS gateway (DLT-registered), email, Firebase push notifications |
 
 ---
@@ -181,12 +185,13 @@ Fill in names as the team is confirmed.
 
 ```
 docs/
-├── README.md   ← this guide (start here)
-├── BRD.md      ← business requirements
-├── PRD.md      ← product requirements
-├── DB.md       ← database design: rules, isolation, decisions
-├── DATABASE.md ← database catalogue: all 12 modules and 81 tables
-└── modules/    ← tables, screens and user flows per module
+├── README.md       ← this guide (start here)
+├── BRD.md          ← business requirements
+├── PRD.md          ← product requirements
+├── DB.md           ← database design: rules, isolation, decisions
+├── DATABASE.md     ← database catalogue: all 12 modules and 81 tables
+├── ARCHITECTURE.md ← single-database high-scale architecture (10M+ users, caching, analytics)
+└── modules/        ← tables, screens and user flows per module
     ├── resident-flat.md          (screens and flows)
     ├── visitor-gate.md           (tables, screens and flows)
     ├── accounting-finance.md     (tables, screens and flows)
