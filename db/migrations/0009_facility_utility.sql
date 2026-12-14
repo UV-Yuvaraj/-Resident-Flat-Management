@@ -147,7 +147,7 @@ CREATE UNIQUE INDEX meters_number_uq ON meters (society_id, utility, lower(meter
 CREATE INDEX meters_flat_idx ON meters (flat_id) WHERE is_active;
 
 CREATE TABLE meter_readings (
-    id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    id              uuid NOT NULL DEFAULT gen_random_uuid(),
     society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     meter_id        uuid NOT NULL,
     reading_date    date NOT NULL,
@@ -159,11 +159,14 @@ CREATE TABLE meter_readings (
     bill_id         uuid,                              -- billed through Accounting & Finance
     recorded_by     uuid NOT NULL REFERENCES users (id),
     created_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (id, reading_date),
     FOREIGN KEY (society_id, meter_id) REFERENCES meters (society_id, id),
     FOREIGN KEY (society_id, bill_id)  REFERENCES bills (society_id, id),
     UNIQUE (meter_id, reading_date)
-);
+) PARTITION BY RANGE (reading_date);
 CREATE INDEX meter_readings_unbilled_idx ON meter_readings (meter_id, reading_date) WHERE bill_id IS NULL;
+CREATE INDEX meter_readings_brin_idx     ON meter_readings USING brin (reading_date);
+SELECT ensure_monthly_partitions('meter_readings', 1, 3);
 
 -- Consumption from the previous reading; a lower reading is refused unless it is a reset
 CREATE FUNCTION meter_readings_consumption() RETURNS trigger

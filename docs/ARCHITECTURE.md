@@ -252,14 +252,14 @@ src/
 
 ---
 
-## 9. Planned SQL Migration Upgrades
+## 9. Implemented SQL Migration Upgrades
 
-Before application code is finalized, the next database migration (`0011_scale_and_analytics.sql` and partitioning updates to `0001`–`0010`) should add:
-1. **Monthly `PARTITION BY RANGE`** definitions for `visits`, `vehicle_movements`, `helper_attendance`, `notifications`, `audit_logs`, `ticket_events`, and `meter_readings`.
-2. **`society_live_counters`** table (replaces live 16-subquery scans in `v_dashboard_today` for dashboard reads).
-3. **`outbox_events`** table for reliable async notifications, cache invalidation, and counter updates.
-4. **`hourly_metrics`** + materialized Super Admin summary views to complement `daily_metrics`.
-5. **Batch sequence allocation support** in `next_document_number()` and `UNLOGGED` / Redis migration for `otp_challenges` and `import_job_rows`.
+The database schema upgrades are implemented across [db/migrations/](../db/migrations/) and [db/setup.sql](../db/setup.sql):
+1. **Monthly `PARTITION BY RANGE`** with `ensure_monthly_partitions()` for `audit_logs` ([0001](../db/migrations/0001_resident_flat.sql)), `visits` ([0002](../db/migrations/0002_visitor_gate.sql)), `ticket_events` ([0004](../db/migrations/0004_maintenance_helpdesk.sql)), `helper_attendance` ([0005](../db/migrations/0005_vendor_help.sql)), `vehicle_movements` ([0007](../db/migrations/0007_vehicle_parking.sql)), `notifications` ([0008](../db/migrations/0008_communication.sql)), `meter_readings` ([0009](../db/migrations/0009_facility_utility.sql)), plus `outbox_events` and `hourly_metrics` ([0011](../db/migrations/0011_scale_and_analytics.sql)).
+2. **`society_live_counters` & `v_dashboard_live`** ([0011](../db/migrations/0011_scale_and_analytics.sql)): 1-row-per-society pre-aggregated counters updated via `apply_live_counter_deltas()` and reconciled via `refresh_society_live_counters()`.
+3. **`outbox_events`** ([0011](../db/migrations/0011_scale_and_analytics.sql)): partitioned transactional outbox for reliable async notifications, cache invalidation, and counter updates.
+4. **`hourly_metrics` & `mv_platform_daily_metrics`** ([0011](../db/migrations/0011_scale_and_analytics.sql)): intraday trend rollups (`snapshot_hourly_metrics()`) and concurrent-refreshable Super Admin materialized view.
+5. **Lock & WAL optimizations**: `allocate_document_numbers()` batch allocator in [0003](../db/migrations/0003_accounting_finance.sql) and `UNLOGGED` staging for `import_job_rows` in [0001](../db/migrations/0001_resident_flat.sql).
 
 ---
 

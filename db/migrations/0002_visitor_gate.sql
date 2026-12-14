@@ -77,7 +77,7 @@ CREATE INDEX visitor_passes_valid_idx ON visitor_passes (society_id, valid_until
 --   status    waiting → inside → left, or waiting → turned_away / left_at_gate
 -- -----------------------------------------------------------------------------
 CREATE TABLE visits (
-    id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    id                      uuid NOT NULL DEFAULT gen_random_uuid(),
     society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     gate_id                 uuid NOT NULL,
     flat_id                 uuid NOT NULL,
@@ -103,11 +103,12 @@ CREATE TABLE visits (
     created_at              timestamptz NOT NULL DEFAULT now(),
     updated_at              timestamptz NOT NULL DEFAULT now(),
     updated_by              uuid REFERENCES users (id),
+    PRIMARY KEY (id, created_at),
     FOREIGN KEY (society_id, gate_id)                REFERENCES gates (society_id, id),
     FOREIGN KEY (society_id, flat_id)                REFERENCES flats (society_id, id),
     FOREIGN KEY (society_id, pass_id)                REFERENCES visitor_passes (society_id, id),
     FOREIGN KEY (society_id, decided_by_resident_id) REFERENCES residents (society_id, id),
-    UNIQUE (society_id, id),
+    UNIQUE (society_id, id, created_at),
     CHECK ((approval = 'pre_approved') = (pass_id IS NOT NULL)),
     CHECK (approval NOT IN ('approved', 'denied', 'leave_at_gate')
            OR (decided_by_resident_id IS NOT NULL AND decided_at IS NOT NULL)),
@@ -116,12 +117,14 @@ CREATE TABLE visits (
     CHECK (status <> 'left' OR (exit_at IS NOT NULL AND exit_at >= entry_at)),
     CHECK (status <> 'turned_away' OR approval IN ('denied', 'no_response')),
     CHECK (status <> 'left_at_gate' OR approval = 'leave_at_gate')
-);
+) PARTITION BY RANGE (created_at);
 CREATE INDEX visits_inside_idx  ON visits (society_id, entry_at) WHERE status = 'inside';     -- "who is inside now"
 CREATE INDEX visits_waiting_idx ON visits (society_id, created_at) WHERE status = 'waiting';  -- guard's queue
 CREATE INDEX visits_flat_idx    ON visits (flat_id, created_at DESC);                         -- resident's history
 CREATE INDEX visits_mobile_idx  ON visits (society_id, visitor_mobile, created_at DESC) WHERE visitor_mobile IS NOT NULL;
 CREATE INDEX visits_time_idx    ON visits (society_id, created_at DESC);
+CREATE INDEX visits_brin_idx    ON visits USING brin (created_at);
+SELECT ensure_monthly_partitions('visits', 1, 3);
 
 -- Using a pass: it must be active, valid now, for the same flat, and not used up.
 -- The UPDATE locks the pass, so two guards can't let in more people than allowed.

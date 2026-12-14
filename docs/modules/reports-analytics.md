@@ -1,6 +1,6 @@
 # Reports & Analytics — Database Design
 
-**Module code:** `reports_analytics` · **Needs:** Resident & Flat · **Tables:** [db/migrations/0010_reports_analytics.sql](../../db/migrations/0010_reports_analytics.sql)
+**Module code:** `reports_analytics` · **Needs:** Resident & Flat · **Tables:** [0010_reports_analytics.sql](../../db/migrations/0010_reports_analytics.sql), [0011_scale_and_analytics.sql](../../db/migrations/0011_scale_and_analytics.sql)
 **Status:** Draft for client review · 15 November 2026 · Screens and user flows to follow
 
 > No requirements document exists yet for this module. Assumptions are listed in §5.
@@ -17,8 +17,9 @@
 | Table | Where | Purpose | Rules the database enforces |
 | --- | --- | --- | --- |
 | `daily_metrics` | apartment | One number per metric per day, optionally per dimension (`block:A`) | Metric code format `area.name`; one value per day, metric and dimension |
-| `society_live_counters` *(planned)* | apartment | Pre-computed today's headline numbers (1 row per society) | Updated incrementally via events/workers and cached in Redis for <5 ms dashboard loads |
-| `hourly_metrics` *(planned)* | apartment | Intraday trend metrics updated every 5–15 minutes | Enables real-time operational charts without waiting for nightly jobs |
+| `society_live_counters` | apartment | Pre-computed today's headline numbers (1 row per society) | Updated incrementally via events/workers and cached in Redis for <5 ms dashboard loads |
+| `hourly_metrics` | apartment | Intraday trend metrics updated every 5–15 minutes (partitioned monthly) | Enables real-time operational charts without waiting for nightly jobs |
+| `mv_platform_daily_metrics` (mat. view) | platform | Concurrent-refreshable Super Admin summary across societies | Read from Read Replicas with zero blocking during refresh |
 | `report_schedules` | apartment | Regular reports | 1–50 recipients; next run time |
 | `report_runs` | apartment | Every generated file | Succeeded needs a file; failed needs an error |
 | `v_dashboard_today` (view) | apartment | Today's headline numbers | A module that's switched off just shows 0 |

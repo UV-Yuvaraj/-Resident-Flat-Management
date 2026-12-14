@@ -53,10 +53,10 @@ Modules 1 and 2 are the **platform layer**: always on, used by every apartment, 
 | 9 | Vehicle & Parking | `vehicle_parking` | Business | 7 | 5 | 1 | 16 | [vehicle-parking.md](modules/vehicle-parking.md) |
 | 10 | Communication | `communication` | Business | 8 | 9 | 1 | 12 | [communication.md](modules/communication.md) |
 | 11 | Facility & Utility | `facility_utility` | Business | 9 | 6 | 2 | 16 | [facility-utility.md](modules/facility-utility.md) |
-| 12 | Reports & Analytics | `reports_analytics` | Business | 10 | 3 | 2 | 6 | [reports-analytics.md](modules/reports-analytics.md) |
-| | **Total** | | | **11 files** | **81** | **19** | **145** | |
+| 12 | Reports & Analytics | `reports_analytics` | Business | 10, 11 | 6 | 3 (+1 MV) | 6 | [reports-analytics.md](modules/reports-analytics.md) |
+| | **Total** | | | **12 files** | **84** | **20 (+1 MV)** | **145** | |
 
-17 tables belong to the platform layer and 64 are apartment tables. Every business module needs Resident & Flat; the super admin can switch the other nine on or off per apartment.
+17 tables belong to the platform layer and 67 are apartment tables. Every business module needs Resident & Flat; the super admin can switch the other nine on or off per apartment.
 
 ## 2. Layout and conventions
 
@@ -479,13 +479,16 @@ erDiagram
 
 ## 15. Module 12 — Reports & Analytics
 
-**Code:** `reports_analytics` · **Migration:** [0010_reports_analytics.sql](../db/migrations/0010_reports_analytics.sql) · **Design:** [reports-analytics.md](modules/reports-analytics.md)
+**Code:** `reports_analytics` · **Migrations:** [0010_reports_analytics.sql](../db/migrations/0010_reports_analytics.sql), [0011_scale_and_analytics.sql](../db/migrations/0011_scale_and_analytics.sql) · **Design:** [reports-analytics.md](modules/reports-analytics.md), [ARCHITECTURE.md](ARCHITECTURE.md)
 
-Today's dashboard across all modules, daily snapshots for trend charts, scheduled report files, and the super admin's view across apartments.
+Today's dashboard across all modules (`society_live_counters` + `v_dashboard_live`), intraday hourly and daily snapshots for trend charts, transactional outbox (`outbox_events`), scheduled report files, and the super admin's view across apartments.
 
 ```mermaid
 erDiagram
+    societies ||--|| society_live_counters : "one per apartment"
+    societies ||--o{ hourly_metrics : "society_id"
     societies ||--o{ daily_metrics : "society_id"
+    societies ||--o{ outbox_events : "society_id"
     report_schedules |o--o{ report_runs : "schedule_id"
     users |o--o{ report_runs : "requested_by"
 ```
@@ -493,11 +496,14 @@ erDiagram
 | Table | Purpose | Key columns | Rules the database enforces |
 | --- | --- | --- | --- |
 | `daily_metrics` | One number per metric per day (optionally per block, category …) | (`society_id`, `metric_date`, `metric_code`, `dimension`), `value`, `computed_at` | Metric code format `area.name`; one value per day, metric and dimension |
+| `hourly_metrics` | Intraday hourly trend numbers (partitioned monthly) | (`society_id`, `metric_hour`, `metric_code`, `dimension`), `value`, `computed_at` | Metric code format `area.name`; one value per hour, metric and dimension |
+| `society_live_counters` | Pre-aggregated live headline numbers (1 row per apartment) | `counters_date`, 16 headline KPI counts/amounts, `updated_at` | Non-negative checks; initialized per apartment |
+| `outbox_events` | Transactional outbox (partitioned monthly) | `event_type`, `aggregate_type`, `aggregate_id`, `payload`, `idempotency_key`, `status`, `attempts` | Valid event type format; deduplication index when `idempotency_key` set |
 | `report_schedules` | Reports people receive regularly | `report_code`, `title`, `parameters`, `format`, `frequency`, `recipient_user_ids`, `next_run_at`, `is_active` | 1 – 50 recipients |
 | `report_runs` | Every generated file | `schedule_id`, `report_code`, `parameters`, `format`, `status`, `file_url`, `row_count`, `error`, `requested_by`, `started_at`, `finished_at` | Succeeded needs a file; failed needs an error |
 
-**Views:** `v_dashboard_today` (one row of headline numbers for the current apartment), `v_platform_daily_metrics` (every apartment's numbers for the super admin; the only view that reads across apartments, and read-only).
-**Functions:** `snapshot_daily_metrics(date)`, run nightly for each apartment; it refuses to run as the owner role.
+**Views:** `v_dashboard_live` (O(1) read of `society_live_counters`), `v_dashboard_today` (one row of headline numbers computed live), `v_platform_daily_metrics` (every apartment's numbers for the super admin; read-only), plus `mv_platform_daily_metrics` (concurrent-refreshable materialized view for Read Replicas).
+**Functions:** `snapshot_daily_metrics(date)`, `snapshot_hourly_metrics(timestamptz)`, `refresh_society_live_counters(date)`, `apply_live_counter_deltas(...)`; all refuse to run as the owner role.
 
 ---
 
@@ -549,7 +555,8 @@ Because modules can be switched off per apartment (D11), a module's tables exist
 | `recompute_flat_occupancy()` | Resident & Flat | Sets `flats.occupancy_status` from active stays unless overridden (FR-06) |
 | `sync_resident_membership()` | Resident & Flat | Keeps each resident's `memberships` row in step with `residents` |
 | `visits_use_pass()` | Visitor & Gate | Uses up a pass entry atomically, or refuses an invalid pass |
-| `next_document_number()` | Accounting | Gap-free numbers per apartment and financial year for bills, receipts, tickets and bookings |
+| `ensure_monthly_partitions()` | Platform | Creates monthly range partitions (+ `_default`) and revokes direct access on child partitions |
+| `next_document_number()` / `allocate_document_numbers()` | Accounting | Gap-free numbers (single or batched block allocation) per apartment and financial year |
 | `recompute_bill_payment()` + allocation triggers | Accounting | Keep `bills.amount_paid` and status in step with succeeded payments |
 | `tickets_before()` / `tickets_after()` | Helpdesk | Ticket number, SLA due time, default assignee, status timestamps, timeline events |
 | `helper_attendance_check()` | Vendor & Help | Only active helpers may enter |
@@ -563,7 +570,7 @@ Because modules can be switched off per apartment (D11), a module's tables exist
 
 ## 18. Growth and maintenance
 
-- **Setting up:** `psql -d smartgate -v ON_ERROR_STOP=1 -f db/setup.sql` runs migrations 0 – 10 and the seed data ([DB.md §13](DB.md#13-setting-up-a-database)).
+- **Setting up:** `psql -d smartgate -v ON_ERROR_STOP=1 -f db/setup.sql` runs migrations 0 – 11 and the seed data ([DB.md §13](DB.md#13-setting-up-a-database)).
 - **Adding a module or table:** follow the checklist in [DB.md §10](DB.md#10-changing-the-schema): new numbered migration, `society_id`, composite foreign keys, `enable_society_isolation`, `security_invoker` views, `check_society_isolation()`. Then add it to this document, to `modules` and `permissions` in the seed (for a switchable module), and to a module document in [modules/](modules/).
 - **Fastest-growing tables** (all apartments together): `audit_logs`, `visits`, `vehicle_movements`, `notifications`, `helper_attendance`, `ticket_events`, `meter_readings`. Use **PostgreSQL declarative monthly range partitioning** from launch; `audit_logs` must be kept at least 3 years.
 - **High-concurrency scaling (one single database):** Route reads, `v_platform_daily_metrics`, and `report_runs` to **PostgreSQL Read Replicas**; replace live 16-query `v_dashboard_today` scans with incremental `society_live_counters` + **Redis caching**; batch `next_document_number()` sequence allocation and high-volume notification/log inserts (see [ARCHITECTURE.md](ARCHITECTURE.md)).

@@ -88,18 +88,28 @@ CREATE TABLE helper_attendance (
     FOREIGN KEY (society_id, helper_id) REFERENCES helpers (society_id, id),
     FOREIGN KEY (society_id, gate_id)   REFERENCES gates (society_id, id),
     CHECK (exit_at IS NULL OR exit_at >= entry_at),
-    CHECK ((exit_at IS NULL) = (exit_recorded_by IS NULL))
-);
--- A helper can be inside only once at a time
-CREATE UNIQUE INDEX helper_attendance_inside_uq ON helper_attendance (helper_id) WHERE exit_at IS NULL;
-CREATE INDEX helper_attendance_day_idx ON helper_attendance (helper_id, entry_at DESC);
+    CHECK ((exit_at IS NULL) = (exit_recorded_by IS NULL)),
+    PRIMARY KEY (id, entry_at)
+) PARTITION BY RANGE (entry_at);
+-- Lookup index for "currently inside" checks; uniqueness enforced atomically in helper_attendance_check()
+CREATE INDEX helper_attendance_inside_idx ON helper_attendance (helper_id) WHERE exit_at IS NULL;
+CREATE INDEX helper_attendance_day_idx    ON helper_attendance (helper_id, entry_at DESC);
+CREATE INDEX helper_attendance_brin_idx   ON helper_attendance USING brin (entry_at);
+SELECT ensure_monthly_partitions('helper_attendance', 1, 3);
 
--- Only active, unblocked helpers may enter
+-- Only active, unblocked helpers may enter, and only once while already inside
 CREATE FUNCTION helper_attendance_check() RETURNS trigger
 LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM helpers h WHERE h.id = NEW.helper_id AND h.status = 'active') THEN
+    PERFORM 1 FROM helpers h WHERE h.id = NEW.helper_id AND h.status = 'active' FOR UPDATE;
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'helper is not active (inactive or blocked) and cannot enter';
+    END IF;
+    IF NEW.exit_at IS NULL AND EXISTS (
+        SELECT 1 FROM helper_attendance ha
+         WHERE ha.helper_id = NEW.helper_id AND ha.exit_at IS NULL
+    ) THEN
+        RAISE EXCEPTION 'helper is already inside and cannot enter twice';
     END IF;
     RETURN NEW;
 END;

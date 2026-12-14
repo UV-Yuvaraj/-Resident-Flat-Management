@@ -59,6 +59,42 @@ BEGIN
 END;
 $$;
 
+-- Batch-allocate a contiguous block of document numbers in a single row lock (for bulk billing / Redis sequence pools)
+CREATE FUNCTION allocate_document_numbers(
+    p_society uuid,
+    p_kind    text,
+    p_prefix  text,
+    p_count   integer,
+    p_on      date DEFAULT current_date
+) RETURNS TABLE (
+    fy           smallint,
+    fy_label     text,
+    doc_prefix   text,
+    start_number integer,
+    end_number   integer
+) LANGUAGE plpgsql SET search_path = app AS $$
+DECLARE
+    v_fy  smallint := CASE WHEN extract(month FROM p_on) >= 4
+                           THEN extract(year FROM p_on) ELSE extract(year FROM p_on) - 1 END;
+    v_end integer;
+BEGIN
+    IF p_count IS NULL OR p_count < 1 THEN
+        RAISE EXCEPTION 'p_count must be >= 1';
+    END IF;
+    INSERT INTO number_sequences AS s (society_id, kind, fiscal_year, last_number)
+    VALUES (p_society, p_kind, v_fy, p_count)
+    ON CONFLICT (society_id, kind, fiscal_year) DO UPDATE SET last_number = s.last_number + p_count
+    RETURNING s.last_number INTO v_end;
+
+    RETURN QUERY SELECT
+        v_fy,
+        format('%s-%s', v_fy, lpad(((v_fy + 1) % 100)::text, 2, '0')),
+        p_prefix,
+        v_end - p_count + 1,
+        v_end;
+END;
+$$;
+
 
 -- -----------------------------------------------------------------------------
 -- What a flat is charged each cycle

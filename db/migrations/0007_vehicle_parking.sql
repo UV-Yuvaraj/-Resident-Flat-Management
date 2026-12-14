@@ -123,27 +123,38 @@ CREATE TRIGGER slot_allotments_sync
 
 -- Vehicles in and out at the gate (residents' and visitors')
 CREATE TABLE vehicle_movements (
-    id                      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id                      bigint GENERATED ALWAYS AS IDENTITY,
     society_id              uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     registration_number     varchar(20) NOT NULL,
     vehicle_id              uuid,                     -- matched resident vehicle, if any
     visit_id                uuid,                     -- a visitor's vehicle
+    visit_created_at        timestamptz,              -- partition key of visits for composite FK
     gate_id                 uuid,
     direction               text NOT NULL CHECK (direction IN ('in', 'out')),
     recorded_at             timestamptz NOT NULL DEFAULT now(),
     recorded_by             uuid NOT NULL REFERENCES users (id),
-    FOREIGN KEY (society_id, vehicle_id) REFERENCES vehicles (society_id, id),
-    FOREIGN KEY (society_id, visit_id)   REFERENCES visits (society_id, id),
-    FOREIGN KEY (society_id, gate_id)    REFERENCES gates (society_id, id),
-    CHECK (vehicle_id IS NULL OR visit_id IS NULL)
-);
+    PRIMARY KEY (id, recorded_at),
+    FOREIGN KEY (society_id, vehicle_id)               REFERENCES vehicles (society_id, id),
+    FOREIGN KEY (society_id, visit_id, visit_created_at) REFERENCES visits (society_id, id, created_at),
+    FOREIGN KEY (society_id, gate_id)                  REFERENCES gates (society_id, id),
+    CHECK (vehicle_id IS NULL OR visit_id IS NULL),
+    CHECK ((visit_id IS NULL) = (visit_created_at IS NULL))
+) PARTITION BY RANGE (recorded_at);
 CREATE INDEX vehicle_movements_reg_idx  ON vehicle_movements (society_id, registration_number, recorded_at DESC);
 CREATE INDEX vehicle_movements_time_idx ON vehicle_movements (society_id, recorded_at DESC);
+CREATE INDEX vehicle_movements_brin_idx ON vehicle_movements USING brin (recorded_at);
+SELECT ensure_monthly_partitions('vehicle_movements', 1, 3);
 
 CREATE FUNCTION vehicle_movements_match() RETURNS trigger
 LANGUAGE plpgsql SET search_path = app AS $$
 BEGIN
     NEW.registration_number := normalise_registration(NEW.registration_number);
+    IF NEW.visit_id IS NOT NULL AND NEW.visit_created_at IS NULL THEN
+        SELECT v.created_at INTO NEW.visit_created_at
+          FROM visits v
+         WHERE v.society_id = NEW.society_id AND v.id = NEW.visit_id
+         ORDER BY v.created_at DESC LIMIT 1;
+    END IF;
     IF NEW.vehicle_id IS NULL AND NEW.visit_id IS NULL THEN
         NEW.vehicle_id := (SELECT v.id FROM vehicles v
                             WHERE v.society_id = NEW.society_id

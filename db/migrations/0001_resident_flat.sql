@@ -281,7 +281,7 @@ CREATE TABLE import_jobs (
 );
 CREATE INDEX import_jobs_history_idx ON import_jobs (society_id, created_at DESC);   -- FR-30
 
-CREATE TABLE import_job_rows (
+CREATE UNLOGGED TABLE import_job_rows (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     import_job_id       uuid NOT NULL,
@@ -315,7 +315,7 @@ CREATE INDEX import_job_issues_job_idx ON import_job_issues (import_job_id, row_
 -- =============================================================================
 
 CREATE TABLE audit_logs (
-    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id              bigint GENERATED ALWAYS AS IDENTITY,
     society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     entity          varchar(50) NOT NULL,    -- table name, e.g. 'flats', 'visits', 'bills'
     entity_id       uuid NOT NULL,
@@ -328,11 +328,14 @@ CREATE TABLE audit_logs (
     new_value       jsonb,
     ip_address      inet,
     user_agent      text,
-    created_at      timestamptz NOT NULL DEFAULT now()
-);
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (id, created_at)
+) PARTITION BY RANGE (created_at);
 CREATE INDEX audit_logs_entity_idx ON audit_logs (entity, entity_id, created_at DESC);
 CREATE INDEX audit_logs_time_idx   ON audit_logs (society_id, created_at DESC);
 CREATE INDEX audit_logs_actor_idx  ON audit_logs (society_id, actor_user_id, created_at DESC);
+CREATE INDEX audit_logs_brin_idx   ON audit_logs USING brin (created_at);
+SELECT ensure_monthly_partitions('audit_logs', 1, 3);
 
 CREATE TRIGGER audit_logs_no_change
     BEFORE UPDATE OR DELETE ON audit_logs

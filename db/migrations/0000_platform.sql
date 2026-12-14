@@ -230,6 +230,7 @@ BEGIN
           JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'app'
           JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'society_id' AND NOT a.attisdropped
          WHERE c.relkind IN ('r', 'p')
+           AND NOT c.relispartition
            AND c.relname NOT IN ('society_modules', 'roles', 'society_role_modules',
                                  'memberships', 'platform_audit_logs')
            AND (NOT c.relrowsecurity
@@ -251,6 +252,66 @@ BEGIN
     END LOOP;
 END;
 $$;
+
+-- Create monthly partitions (+ a _default catch-all) for a range-partitioned apartment table.
+-- Works for both date and timestamptz partition keys, and isolates every child partition
+-- by revoking direct smartgate_api access (queries must go through the RLS-protected parent).
+CREATE FUNCTION ensure_monthly_partitions(
+    p_table text,
+    p_months_back integer DEFAULT 1,
+    p_months_ahead integer DEFAULT 3
+) RETURNS void
+LANGUAGE plpgsql SET search_path = app AS $$
+DECLARE
+    v_oid        regclass := ('app.' || p_table)::regclass;
+    v_col_type   text;
+    v_start_mon  date := date_trunc('month', current_date)::date;
+    v_mon        date;
+    v_next_mon   date;
+    v_part_name  text;
+    v_from_lit   text;
+    v_to_lit     text;
+    v_def_name   text := p_table || '_default';
+BEGIN
+    SELECT format_type(a.atttypid, a.atttypmod)
+      INTO v_col_type
+      FROM pg_partitioned_table pt
+      JOIN pg_attribute a ON a.attrelid = pt.partrelid AND a.attnum = pt.partattrs[1]
+     WHERE pt.partrelid = v_oid;
+
+    IF v_col_type IS NULL THEN
+        RAISE EXCEPTION 'table app.% is not range-partitioned on a column', p_table;
+    END IF;
+
+    IF to_regclass('app.' || v_def_name) IS NULL THEN
+        EXECUTE format('CREATE TABLE app.%I PARTITION OF app.%I DEFAULT', v_def_name, p_table);
+        EXECUTE format('REVOKE ALL ON TABLE app.%I FROM smartgate_api', v_def_name);
+    END IF;
+
+    FOR i IN (-p_months_back)..p_months_ahead LOOP
+        v_mon := (v_start_mon + make_interval(months => i))::date;
+        v_next_mon := (v_mon + interval '1 month')::date;
+        v_part_name := format('%s_%s', p_table, to_char(v_mon, 'YYYY_MM'));
+
+        IF to_regclass('app.' || v_part_name) IS NULL THEN
+            IF v_col_type = 'date' THEN
+                v_from_lit := quote_literal(v_mon::text);
+                v_to_lit   := quote_literal(v_next_mon::text);
+            ELSE
+                v_from_lit := quote_literal(v_mon::text || ' 00:00:00+00');
+                v_to_lit   := quote_literal(v_next_mon::text || ' 00:00:00+00');
+            END IF;
+
+            EXECUTE format(
+                'CREATE TABLE app.%I PARTITION OF app.%I FOR VALUES FROM (%s) TO (%s)',
+                v_part_name, p_table, v_from_lit, v_to_lit
+            );
+            EXECUTE format('REVOKE ALL ON TABLE app.%I FROM smartgate_api', v_part_name);
+        END IF;
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION ensure_monthly_partitions(text, integer, integer) FROM PUBLIC;
 
 -- Creating an apartment: each module migration adds an AFTER INSERT trigger on
 -- societies that calls its init_society_<module>(society_id) function through this

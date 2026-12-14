@@ -364,8 +364,9 @@ The schema is changed by numbered migrations in [db/migrations/](../db/migration
 | 8 | `0008_communication.sql` | Communication (also the notification centre every module uses) |
 | 9 | `0009_facility_utility.sql` | Facility & Utility |
 | 10 | `0010_reports_analytics.sql` | Reports & Analytics (reads every module) |
+| 11 | `0011_scale_and_analytics.sql` | High-scale counters (`society_live_counters`), `outbox_events`, `hourly_metrics`, `mv_platform_daily_metrics` |
 
-Together they create 64 apartment tables. Later migrations may reference earlier ones (for example, amenity fees link to `bills`), never the other way round.
+Together they create 67 apartment tables. Later migrations may reference earlier ones (for example, amenity fees link to `bills`), never the other way round.
 
 Each migration is one transaction and records itself in `schema_migrations`, whose primary key stops it running twice. When you add one:
 1. Create the next numbered file and add it to the end of [db/setup.sql](../db/setup.sql).

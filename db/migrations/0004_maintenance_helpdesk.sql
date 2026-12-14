@@ -142,7 +142,7 @@ CREATE TRIGGER tickets_before
 
 -- Timeline shown on the ticket (every status change and reassignment)
 CREATE TABLE ticket_events (
-    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id              bigint GENERATED ALWAYS AS IDENTITY,
     society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     ticket_id       uuid NOT NULL,
     from_status     text,
@@ -150,9 +150,12 @@ CREATE TABLE ticket_events (
     assigned_to     uuid REFERENCES users (id),
     actor_user_id   uuid REFERENCES users (id),
     created_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (id, created_at),
     FOREIGN KEY (society_id, ticket_id) REFERENCES tickets (society_id, id)
-);
+) PARTITION BY RANGE (created_at);
 CREATE INDEX ticket_events_ticket_idx ON ticket_events (ticket_id, created_at);
+CREATE INDEX ticket_events_brin_idx   ON ticket_events USING brin (created_at);
+SELECT ensure_monthly_partitions('ticket_events', 1, 3);
 
 CREATE FUNCTION tickets_after() RETURNS trigger
 LANGUAGE plpgsql SET search_path = app AS $$

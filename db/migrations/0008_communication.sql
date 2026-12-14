@@ -182,7 +182,7 @@ CREATE TABLE society_documents (
 -- and the app reads the in-app list. Used in every apartment, whichever modules are on.
 -- -----------------------------------------------------------------------------
 CREATE TABLE notifications (
-    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id              bigint GENERATED ALWAYS AS IDENTITY,
     society_id      uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     user_id         uuid NOT NULL REFERENCES users (id),
     channel         text NOT NULL CHECK (channel IN ('push', 'sms', 'email', 'in_app')),
@@ -200,12 +200,15 @@ CREATE TABLE notifications (
     sent_at         timestamptz,
     read_at         timestamptz,
     created_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (id, created_at),
     CHECK (status <> 'failed' OR error IS NOT NULL),
     CHECK (status <> 'read' OR read_at IS NOT NULL)
-);
+) PARTITION BY RANGE (created_at);
 CREATE INDEX notifications_queue_idx  ON notifications (society_id, priority DESC, created_at) WHERE status = 'queued';
 CREATE INDEX notifications_user_idx   ON notifications (society_id, user_id, created_at DESC);
 CREATE INDEX notifications_unread_idx ON notifications (society_id, user_id) WHERE channel = 'in_app' AND status <> 'read';
+CREATE INDEX notifications_brin_idx   ON notifications USING brin (created_at);
+SELECT ensure_monthly_partitions('notifications', 1, 3);
 
 -- Per-person choices in this apartment: which kinds of messages they want, on which channel
 CREATE TABLE notification_preferences (

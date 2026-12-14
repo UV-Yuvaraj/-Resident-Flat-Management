@@ -189,7 +189,7 @@ docs/
 ├── BRD.md          ← business requirements
 ├── PRD.md          ← product requirements
 ├── DB.md           ← database design: rules, isolation, decisions
-├── DATABASE.md     ← database catalogue: all 12 modules and 81 tables
+├── DATABASE.md     ← database catalogue: all 12 modules and 84 tables
 ├── ARCHITECTURE.md ← single-database high-scale architecture (10M+ users, caching, analytics)
 └── modules/        ← tables, screens and user flows per module
     ├── resident-flat.md          (screens and flows)
@@ -216,5 +216,6 @@ db/
     ├── 0007_vehicle_parking.sql
     ├── 0008_communication.sql
     ├── 0009_facility_utility.sql
-    └── 0010_reports_analytics.sql
+    ├── 0010_reports_analytics.sql
+    └── 0011_scale_and_analytics.sql
 ```
