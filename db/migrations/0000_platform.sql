@@ -232,7 +232,8 @@ BEGIN
          WHERE c.relkind IN ('r', 'p')
            AND NOT c.relispartition
            AND c.relname NOT IN ('society_modules', 'roles', 'society_role_modules',
-                                 'memberships', 'platform_audit_logs')
+                                 'memberships', 'platform_audit_logs',
+                                 'society_subscriptions', 'platform_invoices', 'platform_payments')
            AND (NOT c.relrowsecurity
                 OR NOT EXISTS (SELECT 1 FROM pg_policy p
                                 WHERE p.polrelid = c.oid AND p.polname = 'society_isolation'))
@@ -276,7 +277,7 @@ BEGIN
     SELECT format_type(a.atttypid, a.atttypmod)
       INTO v_col_type
       FROM pg_partitioned_table pt
-      JOIN pg_attribute a ON a.attrelid = pt.partrelid AND a.attnum = pt.partattrs[1]
+      JOIN pg_attribute a ON a.attrelid = pt.partrelid AND a.attnum = pt.partattrs[0]
      WHERE pt.partrelid = v_oid;
 
     IF v_col_type IS NULL THEN

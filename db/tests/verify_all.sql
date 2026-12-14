@@ -5,14 +5,14 @@
 --
 -- Verifies:
 --   1. All 13 schema migrations (0..12) applied and check_society_isolation() passes
---   2. Society auto-provisioning creates settings, Main gate, finance_settings,
---      helpdesk_settings, live counters, and 13 default Chart of Accounts rows
---   3. Strict RLS tenant isolation (no app.society_id fails; Society A != Society B)
---   4. Partitioned inserts across visits, vehicle_movements, helper_attendance,
+--   2. Direct child partition queries are blocked for smartgate_api
+--   3. Strict RLS tenant isolation as smartgate_api (no app.society_id fails; Society A != Society B)
+--   4. Guard mobile masking via v_guard_directory (RULE-09)
+--   5. Partitioned inserts across visits, vehicle_movements, helper_attendance,
 --      audit_logs, outbox_events, hourly_metrics, meter_readings
---   5. Batch document sequence allocation (allocate_document_numbers)
---   6. Double-entry journal balance guard (unbalanced entry refused; balanced allowed)
---   7. Live counters refresh + materialized platform summary refresh
+--   6. Batch document sequence allocation (allocate_document_numbers)
+--   7. Double-entry journal balance guard (unbalanced entry refused; balanced allowed)
+--   8. Live counters refresh, delta updates, snapshot_hourly_metrics, and MV concurrent refresh
 -- =============================================================================
 
 \set ON_ERROR_STOP on
@@ -33,7 +33,7 @@ BEGIN
 END;
 $$;
 
--- 2. Create two societies + one test user, verify auto-initialization
+-- 2. Verify all functional, partitioning, RLS, ledger, and analytics paths as smartgate_api
 DO $$
 DECLARE
     v_soc_a uuid;
@@ -45,27 +45,51 @@ DECLARE
     v_res   uuid;
     v_gate  uuid;
     v_visit uuid;
+    v_hlp   uuid;
+    v_mtr   uuid;
     v_acct1 uuid;
     v_acct2 uuid;
     v_je    uuid;
     v_cnt   integer;
     v_start integer;
     v_end   integer;
+    v_vis_today integer;
+    v_vis_in    integer;
+    v_masked    text;
 BEGIN
-    INSERT INTO users (full_name, mobile) VALUES ('Verify Admin', '9999900001') RETURNING id INTO v_usr;
+    SET LOCAL ROLE smartgate_api;
 
+    -- Direct child partition access must be refused for smartgate_api
+    BEGIN
+        PERFORM count(*) FROM app.visits_default;
+        RAISE EXCEPTION 'direct child partition access should be blocked for smartgate_api';
+    EXCEPTION WHEN insufficient_privilege THEN
+        NULL;
+    END;
+
+    INSERT INTO users (full_name, mobile) VALUES ('Verify Admin', '9999900001') RETURNING id INTO v_usr;
     INSERT INTO societies (code, name, status) VALUES ('verify-a', 'Verify Society A', 'active') RETURNING id INTO v_soc_a;
     INSERT INTO societies (code, name, status) VALUES ('verify-b', 'Verify Society B', 'active') RETURNING id INTO v_soc_b;
 
-    -- Verify 13 default ledger accounts + live counters row created for Society A
+    -- Querying an apartment table with no app.society_id must fail
+    BEGIN
+        PERFORM count(*) FROM flats;
+        RAISE EXCEPTION 'expected missing app.society_id to raise an error';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM NOT LIKE '%no apartment selected%' THEN
+            RAISE;
+        END IF;
+    END;
+
+    -- Verify 13 default ledger accounts + 1 live counters row visible for Society A
     PERFORM set_config('app.society_id', v_soc_a::text, true);
     SELECT count(*) INTO v_cnt FROM ledger_accounts;
     IF v_cnt <> 13 THEN
-        RAISE EXCEPTION 'expected 13 default ledger_accounts, found %', v_cnt;
+        RAISE EXCEPTION 'expected 13 default ledger_accounts for Society A, found %', v_cnt;
     END IF;
     SELECT count(*) INTO v_cnt FROM society_live_counters;
     IF v_cnt <> 1 THEN
-        RAISE EXCEPTION 'expected 1 society_live_counters row, found %', v_cnt;
+        RAISE EXCEPTION 'expected 1 society_live_counters row for Society A, found %', v_cnt;
     END IF;
 
     -- Batch sequence allocation check
@@ -83,6 +107,12 @@ BEGIN
     INSERT INTO flat_residents (flat_id, resident_id, role, household, lives_here, is_primary, source, status)
     VALUES (v_flt, v_res, 'owner', 'owner', true, true, 'admin', 'active');
 
+    -- Verify guard mobile masking (RULE-09)
+    SELECT mobile_masked INTO v_masked FROM v_guard_directory LIMIT 1;
+    IF v_masked <> 'XXXXXX0001' THEN
+        RAISE EXCEPTION 'expected masked mobile XXXXXX0001, got %', v_masked;
+    END IF;
+
     -- Verify partitioned visits + vehicle_movements composite FK + audit_logs + outbox_events
     SELECT id INTO v_gate FROM gates LIMIT 1;
     INSERT INTO visits (gate_id, flat_id, visitor_name, visitor_mobile, purpose, approval, decided_by_resident_id, decided_at, status, entry_at, entry_recorded_by)
@@ -97,6 +127,41 @@ BEGIN
 
     INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload)
     VALUES ('visitor.checked_in', 'visit', v_visit, '{"source":"verify"}'::jsonb);
+
+    -- Verify partitioned helper_attendance + atomic duplicate-inside block
+    INSERT INTO helpers (full_name, mobile, helper_type, entry_code, status)
+    VALUES ('Helper One', '9666600001', 'maid', '123456', 'active')
+    RETURNING id INTO v_hlp;
+    INSERT INTO helper_attendance (helper_id, gate_id, entry_recorded_by)
+    VALUES (v_hlp, v_gate, v_usr);
+    BEGIN
+        INSERT INTO helper_attendance (helper_id, gate_id, entry_recorded_by)
+        VALUES (v_hlp, v_gate, v_usr);
+        RAISE EXCEPTION 'expected duplicate helper entry while inside to fail';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM NOT LIKE '%already inside%' THEN
+            RAISE;
+        END IF;
+    END;
+
+    -- Verify partitioned meter_readings + consumption trigger
+    INSERT INTO meters (meter_number, utility, scope, flat_id)
+    VALUES ('WTR-101', 'water', 'flat', v_flt)
+    RETURNING id INTO v_mtr;
+    INSERT INTO meter_readings (meter_id, reading_date, reading, recorded_by)
+    VALUES (v_mtr, current_date - 1, 100.000, v_usr);
+    INSERT INTO meter_readings (meter_id, reading_date, reading, recorded_by)
+    VALUES (v_mtr, current_date, 125.500, v_usr);
+
+    -- Refresh live counters, apply delta, and verify snapshot_hourly_metrics + v_dashboard_live
+    PERFORM refresh_society_live_counters(current_date);
+    PERFORM apply_live_counter_deltas(p_visitors_today_delta => 2, p_visitors_inside_delta => 1);
+    SELECT visitors_today, visitors_inside INTO v_vis_today, v_vis_in FROM v_dashboard_live;
+    IF v_vis_today <> 3 OR v_vis_in <> 2 THEN
+        RAISE EXCEPTION 'expected visitors_today=3, visitors_inside=2, got %, %', v_vis_today, v_vis_in;
+    END IF;
+    PERFORM snapshot_hourly_metrics(date_trunc('hour', now()));
+    PERFORM snapshot_daily_metrics(current_date);
 
     -- Double-entry guard: balanced entry posts; unbalanced fails
     SELECT id INTO v_acct1 FROM ledger_accounts WHERE code = '1010';
@@ -118,19 +183,27 @@ BEGIN
         END IF;
     END;
 
-    -- Fix balance and post
     INSERT INTO journal_lines (journal_entry_id, account_id, debit, credit)
     VALUES (v_je, v_acct2, 0, 1000.00);
     UPDATE journal_entries SET status = 'posted', posted_by = v_usr WHERE id = v_je;
 
-    -- Verify RLS isolation: Society B sees 0 flats from Society A
+    -- Verify RLS isolation: Society B sees 0 flats and 0 visits from Society A
     PERFORM set_config('app.society_id', v_soc_b::text, true);
     SELECT count(*) INTO v_cnt FROM flats;
     IF v_cnt <> 0 THEN
         RAISE EXCEPTION 'RLS leak: Society B saw % flats from Society A', v_cnt;
     END IF;
+    SELECT count(*) INTO v_cnt FROM visits;
+    IF v_cnt <> 0 THEN
+        RAISE EXCEPTION 'RLS leak: Society B saw % visits from Society A', v_cnt;
+    END IF;
+
+    RESET ROLE;
 END;
 $$;
 
 -- Roll back test rows cleanly so verify_all.sql leaves DB pristine
 ROLLBACK;
+
+-- 3. Verify concurrent materialized view refresh outside transaction block
+REFRESH MATERIALIZED VIEW CONCURRENTLY app.mv_platform_daily_metrics;

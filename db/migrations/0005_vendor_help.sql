@@ -15,7 +15,7 @@ SET LOCAL search_path TO app;
 -- Daily help
 -- -----------------------------------------------------------------------------
 CREATE TABLE helpers (
-    id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    id                  uuid NOT NULL DEFAULT gen_random_uuid(),
     society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     full_name           varchar(100) NOT NULL CHECK (char_length(btrim(full_name)) BETWEEN 2 AND 100),
     mobile              varchar(10) CHECK (mobile ~ '^[0-9]{10}$'),
@@ -75,7 +75,7 @@ CREATE INDEX helper_flats_flat_idx ON helper_flats (flat_id) WHERE status = 'act
 
 -- Entry and exit at the gate
 CREATE TABLE helper_attendance (
-    id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    id                  uuid NOT NULL DEFAULT gen_random_uuid(),
     society_id          uuid NOT NULL DEFAULT current_society_id() REFERENCES societies (id),
     helper_id           uuid NOT NULL,
     gate_id             uuid,
